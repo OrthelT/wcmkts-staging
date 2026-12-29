@@ -73,10 +73,11 @@ class BuildCostJob:
     runs: int
     me: int
     te: int
-    security: str = "NULL_SEC"
     system_cost_bonus: float = 0.0
     material_prices: str = "ESI_AVG"
     include_closed: bool = False
+    # Limit the comparison to structures in these systems; None means all.
+    in_systems: Optional[frozenset[int]] = None
 
     @property
     def is_super(self) -> bool:
@@ -101,11 +102,17 @@ class BuildCostService:
         self._repo = repo
         self._no_capital_structure_ids = frozenset(no_capital_structure_ids)
 
-    def get_structures(self, group_id: int, include_closed: bool = False) -> list:
+    def get_structures(
+        self,
+        group_id: int,
+        include_closed: bool = False,
+        in_systems: Optional[frozenset[int]] = None,
+    ) -> list:
         """Structures that can build items in ``group_id``.
 
         Filters on the required service-module flags, then drops
-        ``no_capital_structure_ids`` for standard capital groups.
+        ``no_capital_structure_ids`` for standard capital groups. When
+        ``in_systems`` is given, only structures in those systems are returned.
         """
         structures = self._repo.get_all_structures(
             self.module_flags_for_group(group_id), include_closed=include_closed
@@ -115,7 +122,36 @@ class BuildCostService:
                 s for s in structures
                 if s.structure_id not in self._no_capital_structure_ids
             ]
-        return structures
+        return self._in_systems(structures, in_systems)
+
+    def get_component_structures(
+        self, include_closed: bool = False, in_systems: Optional[frozenset[int]] = None
+    ) -> list:
+        """Structures with a manufacturing plant, for component and other standard jobs."""
+        return self._in_systems(
+            self._repo.get_all_structures(
+                ("has_manufacturing_plant",), include_closed=include_closed
+            ),
+            in_systems,
+        )
+
+    def get_reaction_structures(
+        self, include_closed: bool = False, in_systems: Optional[frozenset[int]] = None
+    ) -> list:
+        """Structures that can run reactions (refineries).
+
+        The structures table has no reactor flag, so a refinery without a
+        reactor module is still listed.
+        """
+        return self._in_systems(
+            self._repo.get_reaction_structures(include_closed=include_closed), in_systems
+        )
+
+    @staticmethod
+    def _in_systems(structures: list, in_systems: Optional[frozenset[int]]) -> list:
+        if in_systems is None:
+            return structures
+        return [s for s in structures if s.system_id in in_systems]
 
     # -----------------------------------------------------------------
     # URL Construction
@@ -127,33 +163,107 @@ class BuildCostService:
         Returns:
             List of (url, structure_name, structure_type) tuples.
         """
-        structures = self.get_structures(job.group_id, include_closed=job.include_closed)
+        structures = self.get_structures(
+            job.group_id, include_closed=job.include_closed, in_systems=job.in_systems
+        )
         rig_ids = self._repo.get_structure_rig_ids()
         urls = []
 
         for structure in structures:
-            url = self._construct_url(job, structure, rig_ids.get(structure.structure_id, []))
+            url = self.cost_url(
+                job.item_id,
+                job.runs,
+                job.me,
+                job.te,
+                structure,
+                rig_ids.get(structure.structure_id, []),
+                material_prices=job.material_prices,
+                system_cost_bonus=job.system_cost_bonus,
+            )
             urls.append((url, structure.structure, structure.structure_type))
 
         return urls
 
-    def _construct_url(self, job: BuildCostJob, structure, rig_ids: list[int]) -> str:
-        """Construct a single EverRef API URL for a structure."""
-        system_cost_index = self._repo.get_manufacturing_cost_index(structure.system_id)
-        tax = structure.tax
+    def cost_url(
+        self,
+        product_id: int,
+        runs: int,
+        me: int,
+        te: int,
+        structure,
+        rig_ids: Iterable[int],
+        *,
+        activity: str = "manufacturing",
+        material_prices: str = "ESI_AVG",
+        system_cost_bonus: float = 0.0,
+    ) -> str:
+        """Construct an EverRef cost URL for one job in ``structure``.
 
+        ``rig_ids`` are the structure's rigs (``get_structure_rig_ids()``).
+        ``activity`` is "manufacturing" or "reaction" and selects the cost
+        index sent. ``system_id`` lets the API resolve the system's security
+        class, which scales rig bonuses. Raises ValueError when the system
+        has no cost index for the activity.
+        """
+        system_cost_index = self._repo.get_cost_index(structure.system_id, activity)
         formatted_rigs = "".join(f"&rig_id={rig_id}" for rig_id in rig_ids)
-        url = (
+        return (
             f"https://api.everef.net/v1/industry/cost?"
-            f"product_id={job.item_id}&runs={job.runs}&me={job.me}&te={job.te}"
+            f"product_id={product_id}&runs={runs}&me={me}&te={te}"
             f"&structure_type_id={structure.structure_type_id}"
-            f"&security={job.security}{formatted_rigs}"
-            f"&system_cost_bonus={job.system_cost_bonus}"
-            f"&manufacturing_cost={system_cost_index}"
-            f"&facility_tax={tax}"
-            f"&material_prices={job.material_prices}"
+            f"&system_id={structure.system_id}{formatted_rigs}"
+            f"&system_cost_bonus={system_cost_bonus}"
+            f"&{activity}_cost={system_cost_index}"
+            f"&facility_tax={structure.tax}"
+            f"&material_prices={material_prices}"
         )
-        return url
+
+    # -----------------------------------------------------------------
+    # HTTP
+    # -----------------------------------------------------------------
+
+    @staticmethod
+    def http_client() -> httpx.AsyncClient:
+        """Async client for the cost API. Use as ``async with``."""
+        limits = httpx.Limits(
+            max_connections=MAX_CONCURRENCY,
+            max_keepalive_connections=MAX_CONCURRENCY,
+        )
+        return httpx.AsyncClient(http2=True, limits=limits, headers={"User-Agent": USER_AGENT})
+
+    @staticmethod
+    async def fetch_cost(
+        client: httpx.AsyncClient, url: str, activity: str, product_id: int
+    ) -> tuple[dict | None, str | None]:
+        """Fetch one job's cost response: ``(response, None)`` or ``(None, error)``.
+
+        A response is returned only when it holds the job's block, at
+        ``response[activity][str(product_id)]``.
+        """
+        try:
+            r = await client.get(url, timeout=API_TIMEOUT)
+            if r.status_code == 400:
+                # The API explains a rejected request in the body.
+                return None, str(r.json().get("message", r.text))
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:
+            return None, str(e) or type(e).__name__
+        if str(product_id) not in data.get(activity, {}):
+            return None, f"No {activity} data found for {product_id}"
+        return data, None
+
+    def structure_rig_ids(self) -> dict[int, list[int]]:
+        """Rig type IDs per structure ID, for ``cost_url``."""
+        return self._repo.get_structure_rig_ids()
+
+    def can_build(self, structure, group_id: int) -> bool:
+        """Whether ``structure`` can manufacture items in ``group_id``."""
+        if group_id in CAPITAL_GROUP_IDS and (
+            structure.structure_id in self._no_capital_structure_ids
+        ):
+            return False
+        return any(getattr(structure, flag) for flag in self.module_flags_for_group(group_id))
 
     # -----------------------------------------------------------------
     # Cost Fetching
@@ -192,21 +302,18 @@ class BuildCostService:
         total = len(urls)
 
         semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
-        limits = httpx.Limits(
-            max_connections=MAX_CONCURRENCY,
-            max_keepalive_connections=MAX_CONCURRENCY,
-        )
-        headers = {"User-Agent": USER_AGENT}
 
         async def fetch_with_semaphore(client, url, sname, stype):
             async with semaphore:
-                return await self._fetch_one(client, url, sname, stype, job)
+                data, error = await self.fetch_cost(client, url, "manufacturing", job.item_id)
+            if data is None:
+                return sname, None, error
+            block = data["manufacturing"][str(job.item_id)]
+            return sname, self._parse_cost_result(block, stype), None
 
         progress_callback(0, total, f"Fetching data from {total} structures...")
 
-        async with httpx.AsyncClient(
-            http2=True, limits=limits, headers=headers
-        ) as client:
+        async with self.http_client() as client:
             tasks = [
                 fetch_with_semaphore(client, url, sname, stype)
                 for url, sname, stype in urls
@@ -237,27 +344,6 @@ class BuildCostService:
         logger.info("=" * 80)
 
         return results, status_log
-
-    async def _fetch_one(
-        self,
-        client: httpx.AsyncClient,
-        url: str,
-        structure_name: str,
-        structure_type: str,
-        job: BuildCostJob,
-    ) -> tuple[str, dict | None, str | None]:
-        """Fetch a single structure's cost data."""
-        try:
-            r = await client.get(url, timeout=API_TIMEOUT)
-            r.raise_for_status()
-            data = r.json()
-            try:
-                data2 = data["manufacturing"][str(job.item_id)]
-            except KeyError:
-                return structure_name, None, f"No data found for {job.item_id}"
-            return structure_name, self._parse_cost_result(data2, structure_type), None
-        except Exception as e:
-            return structure_name, None, str(e)
 
     @staticmethod
     def _parse_cost_result(data2: dict, structure_type: str) -> dict:

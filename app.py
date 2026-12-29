@@ -59,6 +59,10 @@ pages = {
             "pages/build_costs.py",
             title=translate_text(current_language, "nav.page.build_costs"),
         ),
+        st.Page(
+            "pages/build_calculator.py",
+            title=translate_text(current_language, "nav.page.build_calculator"),
+        ),
         st.Page("pages/pricer.py", title=translate_text(current_language, "nav.page.pricer")),
     ],
     translate_text(current_language, "nav.section.data"): [

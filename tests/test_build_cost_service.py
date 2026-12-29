@@ -27,7 +27,7 @@ class TestBuildCostJob(unittest.TestCase):
 
     def test_default_values(self):
         job = BuildCostJob(item="Test", item_id=1, group_id=1, runs=1, me=0, te=0)
-        self.assertEqual(job.security, "NULL_SEC")
+        self.assertIsNone(job.in_systems)
         self.assertEqual(job.system_cost_bonus, 0.0)
         self.assertEqual(job.material_prices, "ESI_AVG")
         self.assertFalse(job.include_closed)
@@ -52,7 +52,7 @@ class TestBuildCostServiceBuildUrls(unittest.TestCase):
         service, repo = self._make_service()
         repo.get_all_structures.return_value = [self._make_structure()]
         repo.get_structure_rig_ids.return_value = {1: [100]}
-        repo.get_manufacturing_cost_index.return_value = 0.05
+        repo.get_cost_index.return_value = 0.05
 
         job = BuildCostJob(item="Drake", item_id=24690, group_id=25, runs=1, me=0, te=0)
         urls = service.build_urls(job)
@@ -85,7 +85,7 @@ class TestBuildCostServiceBuildUrls(unittest.TestCase):
             self._make_structure("B", 2),
         ]
         repo.get_structure_rig_ids.return_value = {1: [100, 200], 2: [300]}
-        repo.get_manufacturing_cost_index.return_value = 0.05
+        repo.get_cost_index.return_value = 0.05
 
         job = BuildCostJob(item="Drake", item_id=24690, group_id=25, runs=1, me=0, te=0)
         urls = {name: url for url, name, _ in service.build_urls(job)}
@@ -98,7 +98,7 @@ class TestBuildCostServiceBuildUrls(unittest.TestCase):
         service, repo = self._make_service()
         repo.get_all_structures.return_value = [self._make_structure()]
         repo.get_structure_rig_ids.return_value = {}
-        repo.get_manufacturing_cost_index.return_value = 0.05
+        repo.get_cost_index.return_value = 0.05
 
         job = BuildCostJob(item="Drake", item_id=24690, group_id=25, runs=1, me=0, te=0)
         urls = service.build_urls(job)
@@ -131,7 +131,7 @@ class TestNoCapitalStructureOverride(unittest.TestCase):
     def test_build_urls_uses_the_override(self):
         service, repo = self._service()
         repo.get_structure_rig_ids.return_value = {}
-        repo.get_manufacturing_cost_index.return_value = 0.05
+        repo.get_cost_index.return_value = 0.05
         job = BuildCostJob(item="Naglfar", item_id=19722, group_id=485, runs=1, me=0, te=0)
         self.assertEqual([name for _, name, _ in service.build_urls(job)], ["Other"])
 
@@ -226,3 +226,139 @@ class TestParseIndustryData(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCostUrl(unittest.TestCase):
+    def _service(self):
+        repo = MagicMock()
+        repo.get_cost_index.return_value = 0.0565
+        return BuildCostService(repo), repo
+
+    def _structure(self):
+        return MagicMock(structure_id=1, structure_type_id=35836, system_id=30000240, tax=0.0005)
+
+    def test_sends_system_id_so_the_api_resolves_security(self):
+        service, _ = self._service()
+        url = service.cost_url(17317, 10, 0, 0, self._structure(), [])
+        self.assertIn("&system_id=30000240", url)
+        self.assertNotIn("security=", url)
+
+    def test_reaction_sends_the_reaction_cost_index(self):
+        service, repo = self._service()
+        url = service.cost_url(
+            17317, 10, 0, 0, self._structure(), [46497],
+            activity="reaction", material_prices="FUZZWORK_JITA_BUY_MAX",
+        )
+        repo.get_cost_index.assert_called_once_with(30000240, "reaction")
+        self.assertIn("&reaction_cost=0.0565", url)
+        self.assertNotIn("manufacturing_cost", url)
+        self.assertIn("&rig_id=46497&", url)
+        self.assertIn("&material_prices=FUZZWORK_JITA_BUY_MAX", url)
+
+    def test_manufacturing_is_the_default_activity(self):
+        service, repo = self._service()
+        url = service.cost_url(24690, 1, 10, 20, self._structure(), [])
+        repo.get_cost_index.assert_called_once_with(30000240, "manufacturing")
+        self.assertIn("&manufacturing_cost=0.0565", url)
+        self.assertIn("&me=10&te=20", url)
+
+
+class TestStructureFilters(unittest.TestCase):
+    def _structures(self):
+        return [
+            MagicMock(structure="Near", structure_id=1, system_id=10),
+            MagicMock(structure="Far", structure_id=2, system_id=99),
+        ]
+
+    def test_get_structures_keeps_only_structures_in_range(self):
+        repo = MagicMock()
+        repo.get_all_structures.return_value = self._structures()
+        service = BuildCostService(repo)
+        near = service.get_structures(25, in_systems=frozenset({10, 11}))
+        self.assertEqual([s.structure for s in near], ["Near"])
+        self.assertEqual(len(service.get_structures(25)), 2)
+
+    def test_an_empty_range_returns_nothing(self):
+        repo = MagicMock()
+        repo.get_all_structures.return_value = self._structures()
+        self.assertEqual(BuildCostService(repo).get_structures(25, in_systems=frozenset()), [])
+
+    def test_reaction_structures_come_from_the_refinery_read(self):
+        repo = MagicMock()
+        repo.get_reaction_structures.return_value = self._structures()
+        service = BuildCostService(repo)
+        found = service.get_reaction_structures(include_closed=True, in_systems=frozenset({99}))
+        repo.get_reaction_structures.assert_called_once_with(include_closed=True)
+        self.assertEqual([s.structure for s in found], ["Far"])
+
+    def test_build_urls_applies_the_job_range(self):
+        repo = MagicMock()
+        repo.get_all_structures.return_value = self._structures()
+        repo.get_structure_rig_ids.return_value = {}
+        repo.get_cost_index.return_value = 0.05
+        job = BuildCostJob(
+            item="Drake", item_id=24690, group_id=25, runs=1, me=0, te=0,
+            in_systems=frozenset({10}),
+        )
+        self.assertEqual([name for _, name, _ in BuildCostService(repo).build_urls(job)], ["Near"])
+
+
+class TestCanBuild(unittest.TestCase):
+    def _structure(self, sid=1, *, m=0, c=0, s=0):
+        return MagicMock(
+            structure_id=sid, has_manufacturing_plant=m, has_capital_shipyard=c,
+            has_supercapital_shipyard=s,
+        )
+
+    def test_standard_items_need_a_manufacturing_plant(self):
+        service = BuildCostService(MagicMock())
+        self.assertTrue(service.can_build(self._structure(m=1), 25))
+        self.assertFalse(service.can_build(self._structure(c=1, s=1), 25))
+
+    def test_capitals_need_a_shipyard(self):
+        service = BuildCostService(MagicMock())
+        self.assertFalse(service.can_build(self._structure(m=1), 485))
+        self.assertTrue(service.can_build(self._structure(s=1), 485))
+
+    def test_no_capital_override_applies_to_capitals_only(self):
+        service = BuildCostService(MagicMock(), no_capital_structure_ids=[7])
+        self.assertFalse(service.can_build(self._structure(7, s=1), 485))
+        self.assertTrue(service.can_build(self._structure(7, s=1), 30))
+
+
+class TestFetchCost(unittest.TestCase):
+    def _fetch(self, response=None, error=None):
+        import asyncio
+
+        client = MagicMock()
+
+        async def get(url, timeout):
+            if error:
+                raise error
+            return response
+
+        client.get = get
+        return asyncio.run(BuildCostService.fetch_cost(client, "url", "reaction", 17317))
+
+    def test_returns_the_response_when_it_holds_the_job(self):
+        payload = {"reaction": {"17317": {"units": 200}}}
+        response = MagicMock(status_code=200)
+        response.json.return_value = payload
+        self.assertEqual(self._fetch(response), (payload, None))
+
+    def test_a_rejected_request_reports_the_api_message(self):
+        response = MagicMock(status_code=400)
+        response.json.return_value = {"message": "ClientException: Rig ID 46640 not found"}
+        self.assertEqual(self._fetch(response), (None, "ClientException: Rig ID 46640 not found"))
+
+    def test_a_response_without_the_job_is_an_error(self):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"manufacturing": {}}
+        data, error = self._fetch(response)
+        self.assertIsNone(data)
+        self.assertIn("17317", error)
+
+    def test_a_network_error_is_reported(self):
+        data, error = self._fetch(error=TimeoutError())
+        self.assertIsNone(data)
+        self.assertEqual(error, "TimeoutError")

@@ -26,7 +26,15 @@ logger = setup_logging(__name__, log_file="build_cost_repo.log")
 # Constants
 # =============================================================================
 
-INVALID_RIG_IDS = [46640, 46641, 46496, 46497, 46634]
+# Reprocessing rigs: the cost API rejects a request that names one.
+INVALID_RIG_IDS = [46640, 46641, 46634]
+
+# Refineries are the only structures that can fit a reactor. The structures
+# table has no reactor flag, so the structure type stands in for one.
+REFINERY_TYPE_IDS = (35835, 35836)  # Athanor, Tatara
+
+# industry_index columns a cost index may be read from.
+COST_INDEX_ACTIVITIES = ("manufacturing", "reaction")
 
 # structures columns flagging an online Structure Engineering Service Module.
 SERVICE_MODULE_FLAGS = (
@@ -107,19 +115,22 @@ def _get_structure_rigs_impl(repo: BaseRepository) -> pd.DataFrame:
     return repo.read_df(query, params={"invalid": INVALID_RIG_IDS})
 
 
-def _get_manufacturing_cost_index_impl(system_id: int) -> float:
-    """Get the manufacturing cost index for a solar system.
+def _get_cost_index_impl(system_id: int, activity: str = "manufacturing") -> float:
+    """Get an activity's cost index for a solar system.
 
     Reads from the local ESI cache DB (industry_index), not the shared
     buildcost replica.
     """
+    if activity not in COST_INDEX_ACTIVITIES:
+        raise ValueError(f"activity must be one of {COST_INDEX_ACTIVITIES}, got {activity!r}")
+    # The column name comes from the whitelist above, so formatting it is safe.
     df = _read_cache_df(
-        text("SELECT manufacturing FROM industry_index WHERE solar_system_id = :sid"),
+        text(f"SELECT {activity} FROM industry_index WHERE solar_system_id = :sid"),
         params={"sid": system_id},
     )
-    if df.empty or pd.isna(df["manufacturing"].iloc[0]):
-        raise ValueError(f"No manufacturing cost index found for system {system_id}")
-    return float(df["manufacturing"].iloc[0])
+    if df.empty or pd.isna(df[activity].iloc[0]):
+        raise ValueError(f"No {activity} cost index found for system {system_id}")
+    return float(df[activity].iloc[0])
 
 
 def _get_all_structures_impl(
@@ -139,6 +150,20 @@ def _get_all_structures_impl(
     if not include_closed:
         where += " AND is_open = 1"
     return repo.read_df(text(f"SELECT * FROM structures WHERE {where} ORDER BY structure"))
+
+
+def _get_reaction_structures_impl(repo: BaseRepository, include_closed: bool) -> pd.DataFrame:
+    """Fetch refineries (REFINERY_TYPE_IDS), the structures that can run reactions.
+
+    Closed structures (``is_open = 0``) are left out unless ``include_closed``.
+    """
+    where = "structure_type_id IN :type_ids"
+    if not include_closed:
+        where += " AND is_open = 1"
+    query = text(f"SELECT * FROM structures WHERE {where} ORDER BY structure").bindparams(
+        bindparam("type_ids", expanding=True)
+    )
+    return repo.read_df(query, params={"type_ids": list(REFINERY_TYPE_IDS)})
 
 
 def _write_industry_index_impl(df: pd.DataFrame) -> None:
@@ -181,8 +206,8 @@ def _get_structure_rigs_cached(_url: str) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=3600)
-def _get_manufacturing_cost_index_cached(_url: str, system_id: int) -> float:
-    return _get_manufacturing_cost_index_impl(system_id)
+def _get_cost_index_cached(_url: str, system_id: int, activity: str) -> float:
+    return _get_cost_index_impl(system_id, activity)
 
 
 @st.cache_data(ttl=3600)
@@ -190,6 +215,11 @@ def _get_all_structures_cached(
     _url: str, module_flags: tuple[str, ...], include_closed: bool
 ) -> pd.DataFrame:
     return _get_all_structures_impl(_build_cost_reader(), module_flags, include_closed)
+
+
+@st.cache_data(ttl=3600)
+def _get_reaction_structures_cached(_url: str, include_closed: bool) -> pd.DataFrame:
+    return _get_reaction_structures_impl(_build_cost_reader(), include_closed)
 
 
 # Background refresh: TTL expiry never brings new data, and
@@ -206,8 +236,9 @@ def _get_builder_cost_catalog_cached(_url: str) -> pd.DataFrame:
 def invalidate_build_cost_caches():
     """Clear only build cost caches."""
     _get_structure_rigs_cached.clear()
-    _get_manufacturing_cost_index_cached.clear()
+    _get_cost_index_cached.clear()
     _get_all_structures_cached.clear()
+    _get_reaction_structures_cached.clear()
     _get_builder_cost_catalog_cached.clear()
     logger.info("Build cost caches invalidated")
 
@@ -246,9 +277,13 @@ class BuildCostRepository(BaseRepository):
             for sid, rigs in df.groupby("structure_id")["rig_type_id"]
         }
 
-    def get_manufacturing_cost_index(self, system_id: int) -> float:
-        """Get manufacturing cost index for a solar system, cached TTL=3600s."""
-        return _get_manufacturing_cost_index_cached(self._cache_key, system_id)
+    def get_cost_index(self, system_id: int, activity: str = "manufacturing") -> float:
+        """Get an activity's cost index for a solar system, cached TTL=3600s.
+
+        ``activity`` is one of COST_INDEX_ACTIVITIES. Raises ValueError when
+        the system has no index.
+        """
+        return _get_cost_index_cached(self._cache_key, system_id, activity)
 
     def get_all_structures(
         self, module_flags: tuple[str, ...], include_closed: bool = False
@@ -260,6 +295,14 @@ class BuildCostRepository(BaseRepository):
         Returns attribute-access rows (structure.structure_id, structure.system_id).
         """
         df = _get_all_structures_cached(self._cache_key, tuple(module_flags), include_closed)
+        return list(df.itertuples(index=False))
+
+    def get_reaction_structures(self, include_closed: bool = False):
+        """Get refineries, the structures that can run reactions, cached TTL=3600s.
+
+        Returns attribute-access rows, as get_all_structures() does.
+        """
+        df = _get_reaction_structures_cached(self._cache_key, include_closed)
         return list(df.itertuples(index=False))
 
     def write_industry_index(self, df: pd.DataFrame) -> None:

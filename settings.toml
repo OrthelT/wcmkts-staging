@@ -176,6 +176,18 @@
     # flag would qualify them. Supercapital builds are unaffected.
     # 1046452498926 = C-J7CR - New Super No Cap
     no_capital_structure_ids = [1046452498926]
+    # Default "Max jumps" for the location filter on Structure Finder and
+    # Build Calculator. The filter is off until a system is chosen.
+    default_max_jumps = 5
+
+[build_calculator]
+    # Default ME / TE for component blueprints in the job pipeline.
+    component_me = 10
+    component_te = 20
+    # Default selling costs, in percent of the sell price. Editable on the page.
+    sales_tax_pct = 3.37
+    local_broker_fee_pct = 1.0
+    jita_broker_fee_pct = 1.5
 
 [i18n]
     default_language = "en"

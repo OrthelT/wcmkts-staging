@@ -39,8 +39,15 @@ CONTRIBUTING: Contributors welcome. This project is fully open source under MIT 
   - Review shipping cost, profit versus Jita sell, and capital utilisation
   - Estimate 30-day market value using local volume and Jita sell price
 
-- **Build Cost Analysis**
+- **Build Calculator**
+  - End-to-end cost of a product through its whole production tree: components, fuel blocks and reactions
+  - Per-input choice to build (structure, ME, TE) or buy (ESI Average, Jita Sell, Jita Buy)
+  - Cost by stage, build-versus-buy per job, profit after taxes, and a shopping list for EVE Multibuy
+
+- **Structure Finder** (formerly Build Costs)
   - Real-time build cost calculations across multiple structures
+  - Filter structures by jump range from a chosen system
+  - Other costs per unit, such as a blueprint purchase
   - Material efficiency (ME) and time efficiency (TE) optimization
   - Multiple material price sources (ESI Average, Jita Sell, Jita Buy)
   - Structure comparison and cost optimization
@@ -164,11 +171,12 @@ git wt 3mRY9  # Just the unique ID
    - Select a specific item to view available fits
    - Check market availability of fit components
 
-4. **Build Cost Calculations**
+4. **Structure Finder and Build Calculator**
    - Select item category, group, and specific item
    - Configure build parameters (runs, ME, TE)
    - Choose material price source (ESI Average, Jita Sell, Jita Buy)
-   - Compare costs across different structures
+   - Compare costs across different structures, optionally within a jump range of a system
+   - In Build Calculator, choose which inputs to build or buy, then calculate the full chain
    - Analyze profit margins against market prices
    - Enable async mode for faster calculations
 

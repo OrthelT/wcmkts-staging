@@ -1,6 +1,20 @@
 
 # WinterCo Markets Change Log 
 
+## Unreleased
+- build calculator: new 🧮 Build Calculator page. Pick a product, runs, ME and TE, and it lists every buildable input in the production tree (components, fuel blocks, composite and intermediate reactions). For each input choose Build (with a structure, ME and TE) or Buy at ESI Average, Jita Sell or Jita Buy, and add other costs per unit such as a blueprint copy. A build-depth control sets the starting point: buy all inputs, components, components + reactions, or everything.
+  - Results show total cost, cost per unit, the local and Jita sell price with profit and margin after taxes, cost by stage, every job with its build cost against its buy price, leftover units, and a shopping list with an EVE Multibuy block and CSV.
+  - Whole runs are charged. Leftover units are listed and not credited.
+  - Sales tax and broker fees are set under **Taxes**. Defaults come from `[build_calculator]` in settings.toml, with the default component ME/TE.
+  - If a job or a material cannot be priced, the page names it and shows no totals.
+  - Invention is not included. The page shows EVE Ref's invention estimate for Tech II products so it can be added as an other cost.
+- structure finder: Build Costs is renamed 🏗️ Structure Finder. The URL is unchanged.
+  - New **Near system** and **Max jumps** filter: show only structures within a number of stargate jumps of a system, with a Jumps column. The default range is `[build_costs] default_max_jumps` (5).
+  - New **Other costs per unit** input, added to cost per unit and total cost.
+  - Rig bonuses now use each structure's own security class. Previously every structure was priced as null-sec, which overstated the rig bonuses of rigged structures outside null-sec. In the current structure list this changes one structure (Ohkunen): a Vexor built there costs about 0.4% more than before.
+  - Item, runs, ME, TE and location selections are shared with Build Calculator.
+- build costs: reaction structures (Athanor and Tatara) and reactor rigs are now read from the structure list. Reprocessing rigs are still ignored.
+
 ## 0.7.11
 - Hit List shows complete fits available in parentheses after ship names in **Used in** and **Fit breakdown**. The three shaded columns before **Used in** show the target and coverage shortfalls and the **Selected** quantity for Multibuy and CSV.
 - Filter by urgency using the stock indicators. The table caption shows how many matching items are visible and selected. **Clear item filters** restores all items in the current doctrine or fit without changing the days of cover.

@@ -39,7 +39,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Doctrine Status",
         "nav.page.doctrine_report": "📝Doctrine Report",
-        "nav.page.build_costs": "🏗️Build Costs",
+        "nav.page.build_costs": "🏗️Structure Finder",
+        "nav.page.build_calculator": "🧮Build Calculator",
         "nav.page.pricer": "🏷️Pricer",
         "nav.page.downloads": "📥Downloads",
         "nav.page.market_dashboard": "📊 Dashboard",
@@ -593,7 +594,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Pricing failed. Check input formatting and try again; "
             "details are in the application log."
         ),
-        "build_costs.title": "Build Cost Tool",
+        "build_costs.title": "Structure Finder",
         "build_costs.category_label": "Select a category",
         "build_costs.category_placeholder": "Ship",
         "build_costs.category_help": "Select a category to filter the groups and items by.",
@@ -677,7 +678,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "in the top-right corner of the table above."
         ),
         "build_costs.selected_structure": "Selected structure",
-        "build_costs.empty_subheader": "WC Markets Build Cost Tool",
+        "build_costs.empty_subheader": "WC Markets Structure Finder",
         "build_costs.empty_description": (
             "Find a build cost for an item by selecting a category, group, and item in the "
             "sidebar. The build cost is calculated for all structures in the database and "
@@ -778,6 +779,205 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_cached_me": "Cached ME",
         "build_costs.column_cached_runs": "Cached Runs",
         "build_costs.column_fetched_at": "Fetched At",
+        # Structure Finder additions and Build Calculator: English only. Other
+        # languages fall back to these strings.
+        "build_costs.near_system_label": "Near system",
+        "build_costs.near_system_placeholder": "Any system",
+        "build_costs.near_system_help": (
+            "Show only structures within the chosen number of stargate jumps of this system."
+        ),
+        "build_costs.max_jumps_label": "Max jumps",
+        "build_costs.jump_data_unavailable": (
+            "Jump data could not be loaded, so structures cannot be filtered by distance."
+        ),
+        "build_costs.structures_in_range": (
+            "{count} structures within {jumps} jumps of {system}."
+        ),
+        "build_costs.other_cost_label": "Other costs per unit",
+        "build_costs.other_cost_help": (
+            "Extra cost for each unit, such as buying the blueprint copy. Added to the cost "
+            "per unit and total cost of every structure."
+        ),
+        "build_costs.other_cost_part": " | **Other costs:** {other} ISK",
+        "build_costs.column_jumps": "Jumps",
+        "build_costs.column_jumps_help": "Stargate jumps from the selected system.",
+        "build_costs.column_other_cost": "Other Cost/Unit",
+        "build_costs.column_other_cost_help": (
+            "The other costs per unit set in the sidebar. Included in cost per unit and total "
+            "cost."
+        ),
+        "build_calc.title": "Build Calculator",
+        "build_calc.subtitle": "{item} × {runs} · ME {me} · TE {te}",
+        "build_calc.recipes_unavailable": (
+            "Blueprint data could not be read. Try again after the next database sync."
+        ),
+        "build_calc.no_recipe": "{item} has no manufacturing blueprint or reaction formula.",
+        "build_calc.no_final_structure": (
+            "No structure in range can build this item. Widen the location filter or show "
+            "closed structures."
+        ),
+        "build_calc.defaults_header": "1 · Defaults",
+        "build_calc.final_structure": "Final product structure",
+        "build_calc.component_structure": "Component structure",
+        "build_calc.reaction_structure": "Reaction structure",
+        "build_calc.material_prices_help": (
+            "Price of every material you buy. A row in the job tables that is set to buy "
+            "uses its own price source."
+        ),
+        "build_calc.component_me": "Component ME",
+        "build_calc.component_te": "Component TE",
+        "build_calc.final_other_cost": "Other costs per unit",
+        "build_calc.final_other_cost_help": (
+            "Extra cost for each unit of the final product, such as the blueprint copy or "
+            "invention. Added to the total cost."
+        ),
+        "build_calc.depth_label": "Build depth",
+        "build_calc.depth_none": "Buy all inputs",
+        "build_calc.depth_components": "Components",
+        "build_calc.depth_reactions": "Components + reactions",
+        "build_calc.depth_all": "Everything",
+        "build_calc.depth_help": (
+            "Which inputs are built by default. Components builds manufactured inputs and "
+            "buys fuel blocks and reaction products. Components + reactions also runs the "
+            "reactions. Everything also builds fuel blocks. Each row in the job tables can "
+            "be changed separately."
+        ),
+        "build_calc.pipeline_header": "2 · Job pipeline",
+        "build_calc.pipeline_caption": (
+            "{built} of {total} buildable inputs will be built. Edit a row to change its "
+            "source, structure, efficiency or other costs. Quantities are estimates until "
+            "you calculate."
+        ),
+        "build_calc.pipeline_empty": "This item has no buildable inputs. Every material is bought.",
+        "build_calc.manufacturing_jobs": "Manufacturing jobs",
+        "build_calc.reaction_jobs": "Reaction jobs",
+        "build_calc.reaction_structures_note": (
+            "Reaction structures are every Athanor and Tatara in the structure list. The list "
+            "does not record whether a reactor is fitted, so check the one you choose."
+        ),
+        "build_calc.invalid_structures": (
+            "No structure that can run the job is selected for: {items}. Choose a structure "
+            "in the table or change the defaults."
+        ),
+        "build_calc.source_build": "Build",
+        "build_calc.source_buy": "Buy · {source}",
+        "build_calc.status_build": "🔨 Build",
+        "build_calc.status_buy": "🛒 Buy",
+        "build_calc.status_not_needed": "Not needed",
+        "build_calc.calculate": "Calculate",
+        "build_calc.reset_overrides": "Reset overrides",
+        "build_calc.reset_overrides_help": (
+            "Clear every edit in the job tables and return to the defaults."
+        ),
+        "build_calc.taxes": "Taxes",
+        "build_calc.sales_tax": "Sales tax %",
+        "build_calc.local_broker_fee": "{market} broker fee %",
+        "build_calc.jita_broker_fee": "Jita broker fee %",
+        "build_calc.request_count": "{count} jobs to price with the EVE Ref cost API.",
+        "build_calc.progress": "Pricing jobs: {current} of {total}",
+        "build_calc.no_results_yet": "Set up the jobs above, then select Calculate.",
+        "build_calc.results_header": "3 · Results",
+        "build_calc.results_stale": (
+            "The settings changed after these results were calculated. Select Calculate "
+            "to update them."
+        ),
+        "build_calc.job_failed": "{item}: {error}",
+        "build_calc.unpriced_materials": "No price is available for: {items}.",
+        "build_calc.totals_withheld": (
+            "Totals are not shown because some jobs or materials could not be priced."
+        ),
+        "build_calc.total_cost": "Total cost",
+        "build_calc.cost_per_unit": "Cost per unit",
+        "build_calc.cost_per_unit_help": "Total cost divided by {units} units.",
+        "build_calc.build_time": "Longest job chain: {time}",
+        "build_calc.sell_at": "{market} sell price",
+        "build_calc.profit_delta": "{profit} ISK profit per unit · {margin} margin",
+        "build_calc.price_unavailable": "No sell price is available.",
+        "build_calc.profit_help": (
+            "Profit is the sell price less {tax}% selling costs (sales tax plus broker fee) "
+            "and the cost per unit. Margin is profit as a share of the sell price."
+        ),
+        "build_calc.invention_hint": (
+            "Invention is not included. EVE Ref estimates it at {cost} ISK per unit. Add it "
+            "under Other costs per unit if you invent the blueprint."
+        ),
+        "build_calc.stage_table_header": "Cost by stage",
+        "build_calc.jobs_table_header": "Jobs",
+        "build_calc.shopping_header": "Shopping list",
+        "build_calc.shopping_caption": "{count} items · {volume} m³. Paste into EVE Multibuy:",
+        "build_calc.leftover_note": (
+            "Whole runs are charged. Leftover units worth {value} ISK are included in the "
+            "total and not credited."
+        ),
+        "build_calc.stage_intermediate_reactions": "Intermediate reactions",
+        "build_calc.stage_other_reactions": "Other reactions",
+        "build_calc.stage_composite_reactions": "Composite reactions",
+        "build_calc.stage_fuel_blocks": "Fuel blocks",
+        "build_calc.stage_components": "Components",
+        "build_calc.stage_other_manufacturing": "Other manufacturing",
+        "build_calc.stage_final": "Final product",
+        "build_calc.column_item": "Item",
+        "build_calc.column_group": "Group",
+        "build_calc.column_status": "Status",
+        "build_calc.column_status_help": (
+            "Not needed: nothing that is built uses this input, because a job above it is "
+            "bought."
+        ),
+        "build_calc.column_est_units": "Est. qty",
+        "build_calc.column_est_help": (
+            "Units needed, estimated from blueprint ME only. Structure and rig bonuses "
+            "lower the calculated quantity."
+        ),
+        "build_calc.column_est_runs": "Est. runs",
+        "build_calc.column_source": "Source",
+        "build_calc.column_source_help": "Build the item, or buy it at the chosen price.",
+        "build_calc.column_structure": "Structure",
+        "build_calc.column_structure_help": (
+            "Where the job runs. Starts as the default structure above. Ignored for a row "
+            "that is bought."
+        ),
+        "build_calc.column_other": "Other/unit",
+        "build_calc.column_other_help": (
+            "Extra cost for each unit needed, such as a blueprint copy. Applies to built and "
+            "bought rows."
+        ),
+        "build_calc.column_stage": "Stage",
+        "build_calc.column_jobs": "Jobs",
+        "build_calc.column_materials_cost": "Bought materials",
+        "build_calc.column_materials_cost_help": (
+            "Materials bought for the jobs in this stage. Inputs built in an earlier stage "
+            "are counted there."
+        ),
+        "build_calc.column_job_cost": "Job fees",
+        "build_calc.column_job_cost_help": "System cost index, facility tax and SCC surcharge.",
+        "build_calc.column_other_total": "Other costs",
+        "build_calc.column_subtotal": "Subtotal",
+        "build_calc.column_share": "Share",
+        "build_calc.column_runs": "Runs",
+        "build_calc.column_units": "Units",
+        "build_calc.column_leftover": "Leftover",
+        "build_calc.column_leftover_help": "Units produced beyond what the plan needs.",
+        "build_calc.column_own_cost": "Own cost",
+        "build_calc.column_own_cost_help": (
+            "Bought materials, job fees and other costs of this job. Built inputs are not "
+            "included."
+        ),
+        "build_calc.column_unit_cost": "Build/unit",
+        "build_calc.column_unit_cost_help": (
+            "Cost of this job and every built input below it, per unit needed."
+        ),
+        "build_calc.column_market_price": "Buy/unit",
+        "build_calc.column_market_price_help": "Price of the item at the default price source.",
+        "build_calc.column_vs_buy": "Build vs buy",
+        "build_calc.column_vs_buy_help": (
+            "Build cost compared with the buy price. Negative: building is cheaper."
+        ),
+        "build_calc.column_material": "Material",
+        "build_calc.column_quantity": "Quantity",
+        "build_calc.column_unit_price": "Unit price",
+        "build_calc.column_price_source": "Price source",
+        "build_calc.column_cost": "Cost",
+        "build_calc.column_volume": "Volume (m³)",
         "hit_list.title": "{market_name} Doctrine Hit List",
         "hit_list.description": (
             "What the market is missing to reach doctrine targets and to cover the "
@@ -925,7 +1125,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨制造助手",
         "nav.page.doctrine_status": "⚔️建制状态",
         "nav.page.doctrine_report": "📝建制报告",
-        "nav.page.build_costs": "🏗️制造成本",
+        "nav.page.build_costs": "🏗️建筑查找",
+        "nav.page.build_calculator": "🧮制造计算器",
         "nav.page.pricer": "🏷️估价器",
         "nav.page.downloads": "📥下载",
         "nav.page.market_dashboard": "📊 仪表盘",
@@ -1424,7 +1625,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.error_processing": (
             "定价失败。请检查输入格式后重试；详细信息见应用日志。"
         ),
-        "build_costs.title": "制造成本工具",
+        "build_costs.title": "建筑查找",
         "build_costs.category_label": "选择类别",
         "build_costs.category_placeholder": "舰船",
         "build_costs.category_help": "选择一个类别来筛选分组和物品。",
@@ -1595,7 +1796,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Doktrinstatus",
         "nav.page.doctrine_report": "📝Doktrinbericht",
-        "nav.page.build_costs": "🏗️Produktionskosten",
+        "nav.page.build_costs": "🏗️Struktursuche",
+        "nav.page.build_calculator": "🧮Produktionsrechner",
         "nav.page.pricer": "🏷️Preisrechner",
         "nav.page.downloads": "📥Downloads",
         "nav.page.market_dashboard": "📊 Dashboard",
@@ -1993,7 +2195,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Bewertung fehlgeschlagen. Eingabeformat prüfen und erneut versuchen; "
             "Details stehen im Anwendungslog."
         ),
-        "build_costs.title": "Produktionskostenrechner",
+        "build_costs.title": "Struktursuche",
         "build_costs.category_label": "Kategorie auswählen",
         "build_costs.category_placeholder": "Schiff",
         "build_costs.category_help": "Kategorie auswählen, um Gruppen und Artikel zu filtern.",
@@ -2200,7 +2402,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️État Doctrine",
         "nav.page.doctrine_report": "📝Rapport Doctrine",
-        "nav.page.build_costs": "🏗️Coûts Production",
+        "nav.page.build_costs": "🏗️Recherche Structures",
+        "nav.page.build_calculator": "🧮Calcul Production",
         "nav.page.pricer": "🏷️Tarificateur",
         "nav.page.downloads": "📥T\u00e9l\u00e9chargements",
         "nav.page.market_dashboard": "📊 Tableau de bord",
@@ -2595,7 +2798,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Échec de l'estimation. Vérifiez le format d'entrée et réessayez ; "
             "les détails sont dans le journal de l'application."
         ),
-        "build_costs.title": "Outil de Coût de Production",
+        "build_costs.title": "Recherche de Structures",
         "build_costs.category_label": "Sélectionner une catégorie",
         "build_costs.category_placeholder": "Vaisseau",
         "build_costs.category_help": "Sélectionnez une catégorie pour filtrer les groupes et les objets.",
@@ -2802,7 +3005,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Статус доктрины",
         "nav.page.doctrine_report": "📝Отчёт доктрины",
-        "nav.page.build_costs": "🏗️Стоимость производства",
+        "nav.page.build_costs": "🏗️Поиск структур",
+        "nav.page.build_calculator": "🧮Калькулятор производства",
         "nav.page.pricer": "🏷️Оценка",
         "nav.page.downloads": "📥Загрузки",
         "nav.page.market_dashboard": "📊 Панель",
@@ -3197,7 +3401,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Не удалось оценить. Проверьте формат ввода и повторите попытку; "
             "подробности в журнале приложения."
         ),
-        "build_costs.title": "Инструмент стоимости производства",
+        "build_costs.title": "Поиск структур",
         "build_costs.category_label": "Выберите категорию",
         "build_costs.category_placeholder": "Корабль",
         "build_costs.category_help": "Выберите категорию для фильтра групп и предметов.",
@@ -3404,7 +3608,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Estado de Doctrina",
         "nav.page.doctrine_report": "📝Informe de Doctrina",
-        "nav.page.build_costs": "🏗️Costes de Fabricacion",
+        "nav.page.build_costs": "🏗️Buscador de Estructuras",
+        "nav.page.build_calculator": "🧮Calculadora de Fabricacion",
         "nav.page.pricer": "🏷️Calculadora",
         "nav.page.downloads": "📥Descargas",
         "nav.page.market_dashboard": "📊 Panel",
@@ -3722,7 +3927,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Fallo al tasar. Comprueba el formato de entrada e inténtalo de nuevo; "
             "los detalles están en el registro de la aplicación."
         ),
-        "build_costs.title": "Herramienta de Costes de Fabricacion",
+        "build_costs.title": "Buscador de Estructuras",
         "build_costs.category_label": "Selecciona una categoria",
         "build_costs.category_placeholder": "Nave",
         "build_costs.category_help": "Selecciona una categoria para filtrar grupos y articulos.",
@@ -3926,7 +4131,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "doctrine_status.ship_filter_banner": "**{ship_name}** を表示中（{fit_count} フィット）",
         "doctrine_status.show_all_fits": "✕ すべてのフィットを表示",
         "doctrine_status.module_filter_unavailable": "モジュール ID {module_id} のフィット情報が見つかりません。モジュール フィルターを適用できません。",
-        "nav.page.build_costs": "🏗️製造コスト",
+        "nav.page.build_costs": "🏗️ストラクチャー検索",
+        "nav.page.build_calculator": "🧮製造計算機",
         "common.item": "アイテム",
         "common.category": "カテゴリ",
         "common.group": "グループ",
@@ -4071,7 +4277,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "価格評価に失敗しました。入力形式を確認して再試行してください。"
             "詳細はアプリケーションログを参照してください。"
         ),
-        "build_costs.title": "製造コスト",
+        "build_costs.title": "ストラクチャー検索",
         "build_costs.category_label": "カテゴリ",
         "build_costs.category_help": "製造コストを確認するカテゴリを選択します。",
         "build_costs.group_label": "グループ",
@@ -4141,7 +4347,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "doctrine_status.ship_filter_banner": "**{ship_name}** 표시 중 ({fit_count} 피팅)",
         "doctrine_status.show_all_fits": "✕ 모든 피팅 표시",
         "doctrine_status.module_filter_unavailable": "모듈 ID {module_id}의 핏 정보를 찾을 수 없어 모듈 필터를 적용할 수 없습니다.",
-        "nav.page.build_costs": "🏗️생산 비용",
+        "nav.page.build_costs": "🏗️구조물 찾기",
+        "nav.page.build_calculator": "🧮생산 계산기",
         "common.item": "아이템",
         "common.category": "카테고리",
         "common.group": "그룹",
@@ -4286,7 +4493,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "가격 평가에 실패했습니다. 입력 형식을 확인하고 다시 시도하세요. "
             "자세한 내용은 애플리케이션 로그를 확인하세요."
         ),
-        "build_costs.title": "생산 비용",
+        "build_costs.title": "구조물 찾기",
         "build_costs.category_label": "카테고리",
         "build_costs.category_help": "생산 비용을 확인할 카테고리를 선택하세요.",
         "build_costs.group_label": "그룹",

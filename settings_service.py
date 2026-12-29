@@ -171,6 +171,27 @@ class SettingsService:
         return frozenset(int(i) for i in ids)
 
     @property
+    def default_max_jumps(self) -> int:
+        """Default jump range for the build-tool location filter."""
+        return int(self.settings.get("build_costs", {}).get("default_max_jumps", 5))
+
+    @property
+    def build_calculator_component_efficiency(self) -> tuple[int, int]:
+        """Default (ME, TE) for component blueprints (``[build_calculator]``)."""
+        config = self.settings.get("build_calculator", {})
+        return int(config.get("component_me", 10)), int(config.get("component_te", 20))
+
+    @property
+    def build_calculator_tax_pct(self) -> dict[str, float]:
+        """Default selling costs in percent: sales_tax, local_broker_fee, jita_broker_fee."""
+        config = self.settings.get("build_calculator", {})
+        return {
+            "sales_tax": float(config.get("sales_tax_pct", 3.37)),
+            "local_broker_fee": float(config.get("local_broker_fee_pct", 1.0)),
+            "jita_broker_fee": float(config.get("jita_broker_fee_pct", 1.5)),
+        }
+
+    @property
     def default_language(self) -> str:
         return self.settings.get("i18n", {}).get("default_language", "en")
 

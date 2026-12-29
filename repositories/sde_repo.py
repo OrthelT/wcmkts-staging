@@ -15,6 +15,7 @@ Design:
 """
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -24,15 +25,26 @@ import streamlit as st
 from sqlalchemy import text
 
 from config import DatabaseConfig
+from domain.build_plan import MANUFACTURING, REACTION, Recipe
 from logging_config import setup_logging
 from repositories.base import BaseRepository
 
 logger = setup_logging(__name__, log_file="sde_repo.log")
 
+# SDE industry activity IDs for the two activities the Build Calculator prices.
+_ACTIVITY_BY_ID = {1: MANUFACTURING, 11: REACTION}
+
 # CSV of group IDs that define the "Build Components (Commodity)" category (id 17).
 _COMMODITY_GROUPS_CSV = (
     Path(__file__).resolve().parent.parent / "csvfiles" / "build_commodity_groups.csv"
 )
+
+# Stargate adjacency for every system that has a stargate: system_id,
+# system_name, neighbors (space-separated system IDs). Generated from the SDE
+# source files mapSolarSystems.jsonl (English name) and mapStargates.jsonl
+# (solarSystemID -> destination.solarSystemID); regenerate after an SDE update
+# that changes the map. Player jump bridges are not in the SDE.
+_SYSTEM_JUMPS_CSV = Path(__file__).resolve().parent.parent / "csvfiles" / "system_jumps.csv"
 
 # Allowlist of valid SDE table names for get_sde_table (prevents SQL injection)
 VALID_SDE_TABLES = frozenset({
@@ -56,6 +68,36 @@ VALID_SDE_TABLES = frozenset({
     "localizations",
     "sdetypes",
 })
+
+
+@dataclass(frozen=True)
+class SystemGraph:
+    """Stargate connections between solar systems."""
+
+    names: dict[int, str]
+    neighbors: dict[int, tuple[int, ...]]
+
+    def jumps_from(self, origin: int, max_jumps: int) -> dict[int, int]:
+        """Stargate jumps from ``origin`` to every system within ``max_jumps``.
+
+        Breadth-first, so each count is the shortest route. An ``origin``
+        outside the graph returns an empty dict.
+        """
+        if origin not in self.neighbors:
+            return {}
+        distances = {origin: 0}
+        frontier = [origin]
+        for jumps in range(1, max_jumps + 1):
+            next_frontier = []
+            for system_id in frontier:
+                for neighbor in self.neighbors.get(system_id, ()):
+                    if neighbor not in distances:
+                        distances[neighbor] = jumps
+                        next_frontier.append(neighbor)
+            if not next_frontier:
+                break
+            frontier = next_frontier
+        return distances
 
 
 # =============================================================================
@@ -230,6 +272,77 @@ def _get_buildable_flags_impl(repo: BaseRepository) -> dict[int, bool]:
     )
 
 
+def _get_industry_recipes_impl(repo: BaseRepository) -> dict[int, Recipe]:
+    """Fetch every manufacturing and reaction recipe, keyed by product type ID.
+
+    Manufacturing recipes need a published product and a published blueprint,
+    which also leaves one blueprint per product. Reaction products come from
+    invTypeReactions (``input = 0``): industryActivityProducts has no reaction
+    rows. A failed read raises, so the cached wrapper stores nothing.
+    """
+    products = repo.read_df(text("""
+        SELECT p.productTypeID AS product_id, p.typeID AS blueprint_id,
+               1 AS activity_id, p.quantity AS quantity
+        FROM industryActivityProducts p
+        JOIN sdetypes t ON t.typeID = p.productTypeID AND t.published = 1
+        JOIN sdetypes b ON b.typeID = p.typeID AND b.published = 1
+        WHERE p.activityID = 1
+        UNION ALL
+        SELECT r.typeID, r.reactionTypeID, 11, r.quantity
+        FROM invTypeReactions r
+        WHERE r.input = 0
+        ORDER BY product_id, blueprint_id
+    """))
+    materials = repo.read_df(text("""
+        SELECT typeID AS blueprint_id, activityID AS activity_id,
+               materialTypeID AS material_id, quantity
+        FROM industryActivityMaterials
+        WHERE activityID IN (1, 11)
+        ORDER BY blueprint_id, materialTypeID
+    """))
+    by_blueprint: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for row in materials.to_dict("records"):
+        by_blueprint.setdefault(
+            (int(row["blueprint_id"]), int(row["activity_id"])), []
+        ).append((int(row["material_id"]), int(row["quantity"])))
+
+    recipes: dict[int, Recipe] = {}
+    for row in products.to_dict("records"):
+        product_id = int(row["product_id"])
+        key = (int(row["blueprint_id"]), int(row["activity_id"]))
+        if product_id in recipes or key not in by_blueprint:
+            continue
+        recipes[product_id] = Recipe(
+            product_id=product_id,
+            blueprint_id=key[0],
+            activity=_ACTIVITY_BY_ID[key[1]],
+            units_per_run=int(row["quantity"]),
+            materials=tuple(by_blueprint[key]),
+        )
+    return recipes
+
+
+def _get_system_graph_impl(csv_path: Path = _SYSTEM_JUMPS_CSV) -> "SystemGraph":
+    """Load the stargate graph from ``csv_path``. Raises when it cannot be read."""
+    df = pd.read_csv(csv_path, dtype={"system_id": int, "system_name": str, "neighbors": str})
+    names = dict(zip(df["system_id"].tolist(), df["system_name"].tolist()))
+    neighbors = {
+        system_id: tuple(int(n) for n in linked.split())
+        for system_id, linked in zip(df["system_id"].tolist(), df["neighbors"].tolist())
+    }
+    return SystemGraph(names=names, neighbors=neighbors)
+
+
+def _get_type_details_impl(repo: BaseRepository, type_ids: tuple[int, ...]) -> pd.DataFrame:
+    """Fetch typeID, typeName, groupID, groupName, categoryID for ``type_ids``."""
+    query = text(
+        "SELECT typeID, typeName, groupID, groupName, categoryID "
+        "FROM sdetypes WHERE typeID IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    return repo.read_df(query, params={"ids": list(type_ids)})
+
+
+
 def _get_localized_name_impl(engine, type_id: int, language: str) -> Optional[str]:
     """Look up a localized type name by ID and language from localizations.
 
@@ -344,6 +457,20 @@ def _get_buildable_flags_cached(_cache_key: str) -> dict[int, bool]:
     return _get_buildable_flags_impl(BaseRepository(db, logger))
 
 @st.cache_resource
+def _get_industry_recipes_cached(_cache_key: str) -> dict[int, Recipe]:
+    db = _get_sde_db_cached(_cache_key)
+    return _get_industry_recipes_impl(BaseRepository(db, logger))
+
+@st.cache_resource
+def _get_system_graph_cached() -> "SystemGraph":
+    return _get_system_graph_impl()
+
+@st.cache_resource
+def _get_type_details_cached(_cache_key: str, type_ids: tuple[int, ...]) -> pd.DataFrame:
+    db = _get_sde_db_cached(_cache_key)
+    return _get_type_details_impl(BaseRepository(db, logger), type_ids)
+
+@st.cache_resource
 def _get_localized_name_cached(
     _cache_key: str, type_id: int, language: str
 ) -> Optional[str]:
@@ -456,6 +583,24 @@ class SDERepository(BaseRepository):
         read fails, e.g. against an SDE replica that predates the column.
         """
         return _get_buildable_flags_cached(self._cache_key)
+
+    def get_industry_recipes(self) -> dict[int, Recipe]:
+        """Get every manufacturing and reaction recipe by product type ID (cached).
+
+        Raises when the read fails.
+        """
+        return _get_industry_recipes_cached(self._cache_key)
+
+    def get_system_graph(self) -> "SystemGraph":
+        """Get the stargate graph: system names and neighbours (cached).
+
+        Raises when the data file cannot be read.
+        """
+        return _get_system_graph_cached()
+
+    def get_type_details(self, type_ids: list[int]) -> pd.DataFrame:
+        """Get typeID, typeName, groupID, groupName, categoryID for types (cached)."""
+        return _get_type_details_cached(self._cache_key, tuple(sorted(set(type_ids))))
 
     def get_localized_name(self, type_id: int, language: str) -> Optional[str]:
         """Get localized type name by ID and language code (cached)."""

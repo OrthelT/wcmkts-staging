@@ -54,8 +54,8 @@ def test_industry_index_is_seeded_where_build_costs_reads_it(tmp_path, monkeypat
     _seed_industry_index_cache()
 
     assert cache_db.exists()
-    assert repo._get_manufacturing_cost_index_impl(30000240) == pytest.approx(0.045)
-    assert repo._get_manufacturing_cost_index_impl(30002029) == pytest.approx(0.052)
+    assert repo._get_cost_index_impl(30000240) == pytest.approx(0.045)
+    assert repo._get_cost_index_impl(30002029) == pytest.approx(0.052)
 
 
 def test_seed_build_cost_db_holds_rigs_and_structures_only(tmp_path):

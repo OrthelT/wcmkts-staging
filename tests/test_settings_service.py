@@ -154,3 +154,41 @@ def test_pricer_above_jita_pct_reads_pricer_section(monkeypatch):
         settings_service, "_cached_settings", {"pricer": {"above_jita_pct": 150}}, raising=False
     )
     assert settings_service.SettingsService().pricer_above_jita_pct == 150
+
+
+def test_build_calculator_defaults_without_section(monkeypatch):
+    monkeypatch.setattr(settings_service, "_cached_settings", {}, raising=False)
+    service = settings_service.SettingsService()
+    assert service.default_max_jumps == 5
+    assert service.build_calculator_component_efficiency == (10, 20)
+    assert service.build_calculator_tax_pct == {
+        "sales_tax": 3.37,
+        "local_broker_fee": 1.0,
+        "jita_broker_fee": 1.5,
+    }
+
+
+def test_build_calculator_settings_read_their_sections(monkeypatch):
+    monkeypatch.setattr(
+        settings_service,
+        "_cached_settings",
+        {
+            "build_costs": {"default_max_jumps": 8},
+            "build_calculator": {
+                "component_me": 8,
+                "component_te": 16,
+                "sales_tax_pct": 4.5,
+                "local_broker_fee_pct": 0.5,
+                "jita_broker_fee_pct": 3,
+            },
+        },
+        raising=False,
+    )
+    service = settings_service.SettingsService()
+    assert service.default_max_jumps == 8
+    assert service.build_calculator_component_efficiency == (8, 16)
+    assert service.build_calculator_tax_pct == {
+        "sales_tax": 4.5,
+        "local_broker_fee": 0.5,
+        "jita_broker_fee": 3.0,
+    }
