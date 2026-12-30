@@ -68,12 +68,12 @@ pages = {
     translate_text(current_language, "nav.section.data"): [
         st.Page("pages/downloads.py", title=translate_text(current_language, "nav.page.downloads"))
     ],
-    "Admin": [
-        st.Page("pages/admin_login.py", title="Admin Login"),
-        st.Page("pages/admin.py", title="Admin Watchlist"),
-        st.Page("pages/admin_doctrines.py", title="Admin Doctrines"),
-    ],
-}
+#     "Admin": [
+#         st.Page("pages/admin_login.py", title="Admin Login"),
+#         st.Page("pages/admin.py", title="Admin Watchlist"),
+#         st.Page("pages/admin_doctrines.py", title="Admin Doctrines"),
+#     ],
+ }
 
 pg = st.navigation(pages)
 pg.run()
