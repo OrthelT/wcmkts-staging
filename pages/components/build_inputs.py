@@ -48,6 +48,7 @@ class BuildItem:
     name: str  # English name
     display_name: str  # in the active language
     group_id: Optional[int]
+    category_id: Optional[int]
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,7 @@ def render_item_picker(language_code: str, reaction_products: bool = False) -> B
         name=names[type_id],
         display_name=localized.get(type_id, names[type_id]),
         group_id=group_id,
+        category_id=category_id
     )
 
 

@@ -29,6 +29,7 @@ from domain.build_plan import (
 )
 from logging_config import setup_logging
 from pages.components.build_inputs import (
+    BuildItem,
     ensure_industry_index,
     price_source_label,
     render_include_closed,
@@ -420,35 +421,50 @@ def render_body(ctx: _Context) -> None:
         return translate_text(lang, f"build_calc.{name}", **kwargs)
 
     # ---- 1. Defaults ---------------------------------------------------
-    with st.container(border=True):
-        st.subheader(t("defaults_header"))
-        col_final, col_component, col_reaction = st.columns(3)
-        with col_final:
-            final_id = _structure_select(
+
+    config_grid = st.grid(2)
+    
+    with config_grid.cell():
+        final_id = _structure_select(
                 t("final_structure"), ctx.final_structures, "bc_final_structure",
                 settings.default_material_structure_id,
             )
-        with col_component:
-            component_id = _structure_select(
-                t("component_structure"), ctx.component_structures, "bc_component_structure",
-                settings.default_material_structure_id,
-            )
-        with col_reaction:
-            reaction_id = _structure_select(
-                t("reaction_structure"), ctx.reaction_structures, "bc_reaction_structure"
-            )
-
-        default_me, default_te = settings.build_calculator_component_efficiency
-        col_prices, col_me, col_te, col_other = st.columns([2, 1, 1, 2])
-        source_name = col_prices.selectbox(
-            translate_text(lang, "build_costs.material_price_source_label"),
-            list(PRICE_SOURCE_MAP),
-            index=list(PRICE_SOURCE_MAP).index("Jita Sell"),
+        component_id = _structure_select(
+            t("component_structure"), ctx.component_structures, "bc_component_structure",
+            settings.default_material_structure_id,
+        )
+        reaction_id = _structure_select(
+            t("reaction_structure"), ctx.reaction_structures, "bc_reaction_structure"
+        )
+    with config_grid.cell():
+        # Material price source
+        source_name = st.segmented_control(
+            label=translate_text(lang, "build_costs.material_price_source_label"),
+            options=list(PRICE_SOURCE_MAP),
+            selection_mode="single",
+            key="bc_material_prices",
             format_func=lambda name: price_source_label(name, lang),
             help=t("material_prices_help"),
-            key="bc_material_prices",
+            default=list(PRICE_SOURCE_MAP)[0],
         )
         material_prices = PRICE_SOURCE_MAP[source_name]
+
+        # Build coat presets 
+        preset = st.segmented_control(
+            t("depth_label"),
+            PRESETS,
+            default=DEFAULT_PRESET,
+            required=True,
+            format_func=lambda name: t(f"depth_{name}"),
+            help=t("depth_help"),
+            key="bc_depth",
+        )
+
+    # Advanced Options
+    with st.expander("Advanced Options", expanded=False):
+        default_me, default_te = settings.build_calculator_component_efficiency
+        col_me, col_te, col_other = st.columns([1, 1, 2], divider=True)
+
         component_me = col_me.number_input(
             t("component_me"), min_value=0, max_value=10, value=default_me, key="bc_component_me"
         )
@@ -464,16 +480,6 @@ def render_body(ctx: _Context) -> None:
             help=t("final_other_cost_help"),
             key="bc_final_other",
         )
-        preset = st.segmented_control(
-            t("depth_label"),
-            PRESETS,
-            default=DEFAULT_PRESET,
-            required=True,
-            format_func=lambda name: t(f"depth_{name}"),
-            help=t("depth_help"),
-            key="bc_depth",
-        )
-
     # ---- 2. Pipeline ---------------------------------------------------
     structures = {
         s.structure_id: s
@@ -805,7 +811,77 @@ def _render_results(ctx: _Context, stored: dict, local_tax: float, jita_tax: flo
             key="bc_download",
         )
 
+def render_item_header(item: BuildItem, runs: str, me: str, te: str, language_code: str):
+    # determine header image (render for ships, icon for everything else)
+    if item.category_id == 6:
+        image_type = "render?size=256"
+    else:
+        image_type="icon"
+    item_image_url = f"https://images.evetech.net/types/{item.type_id}/{image_type}"
 
+    header_grid = st.grid(6, gap="xxsmall")
+    buildqty=4
+    price_4h = 163400000
+    price_jita = 162900000
+    pdelta = price_4h-price_jita
+    jitadelta=(pdelta/price_jita)*100
+    matcosts = 122300000
+    jobcosts = 6710000
+    othcosts = 2151000
+    buildcosts=matcosts+jobcosts+othcosts
+    tax=price_4h*.0437
+    netprice=price_4h-tax
+    netprofit=netprice-buildcosts
+
+    with header_grid.cell(column_span=2): 
+        with st.card(
+        label=translate_text(
+            language_code, 
+            key="build_costs.header",
+            item_name=item.display_name),
+        elevated=True,
+        border=True,
+        ):
+            img_col, item_col = st.columns([0.3,0.7])
+            with img_col:
+                st.image(item_image_url)
+            with item_col:
+                st.header(item.display_name,divider="green")
+                
+                st.markdown(
+                    f'''
+                        **Runs:** :orange[{runs}] |  **ME:** :blue[{me}]  **TE:** :blue[{te}]
+                '''
+                )
+
+    with header_grid.cell():
+        st.metric(label="Net Profit per Item", value=millify(netprofit,1),delta=netprofit/buildcosts, delta_description=f"after {millify(tax,1)} tax", format='percent',border=True, height='stretch')
+        st.metric(label=f"Total Profit ({buildqty} items)", value=millify(netprofit*buildqty,1),  border=True)
+
+    with header_grid.cell():
+        if jitadelta >= 0:
+            jdcolor="green-badge"
+        else:
+            jdcolor="red-badge"
+
+        with st.card(
+                label = "Market Prices"):
+            st.markdown(
+                f'''Jita: **{millify(price_jita,precision=1)}** :small[({millify(price_jita*buildqty,1)} tot.)]  
+                        4-HWWF: **{millify(price_4h,1)}** :small[({millify(price_4h*buildqty,1)} tot.)]  
+                        :small[Jita Delta: :{jdcolor}[{millify(jitadelta,1)}%]]
+                        ''')
+        st.metric(label="Sell Price (after tax)", value=millify(netprice,1), border=True)
+
+    with header_grid.cell(row_span=1):
+        with st.card(
+            label = "Costs per item"):
+            st.markdown(f'''
+                materials: :orange[{millify(matcosts, precision=1)}]  
+                job costs: :orange[{millify(jobcosts, precision=1)}]  
+                other: :orange[{millify(othcosts, precision=1)}]
+                ''')
+        st.metric(label="Build Costs", value=millify(131315000, precision=1), border=True)
 # =============================================================================
 # Main Page
 # =============================================================================
@@ -867,16 +943,8 @@ def main():
         include_closed=include_closed, in_systems=in_systems
     )
 
-    st.caption(
-        translate_text(
-            language_code,
-            "build_calc.subtitle",
-            item=item.display_name,
-            runs=runs,
-            me=me,
-            te=te,
-        )
-    )
+    render_item_header(item, runs, me, te, language_code)
+
     if location.jumps is not None:
         st.sidebar.caption(
             translate_text(
