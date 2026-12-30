@@ -6,26 +6,23 @@ from domain.build_plan import (
     MANUFACTURING,
     REACTION,
     STAGE_COMPONENTS,
-    STAGE_COMPOSITE_REACTIONS,
     STAGE_FINAL,
-    STAGE_FUEL_BLOCKS,
-    STAGE_INTERMEDIATE_REACTIONS,
-    STAGE_OTHER_MANUFACTURING,
-    STAGE_OTHER_REACTIONS,
+    STAGE_REACTIONS,
     BuildPlan,
     BuildPlanResult,
     JobChoice,
     JobResult,
     MaterialLine,
     Recipe,
-    allocate_loaded_costs,
     base_material_quantity,
     build_tree,
     critical_path_seconds,
     estimate_plan,
+    material_totals,
     runs_for,
-    shopping_list,
     stage_for,
+    summarize_costs,
+    unit_costs,
 )
 
 # Type IDs for a small tree:
@@ -53,7 +50,10 @@ def _plan(runs=1, **overrides):
     tree = build_tree(SHIP, RECIPES)
     choices = {t: JobChoice(build=True, structure_id=1) for t in tree.nodes}
     choices.update(overrides.pop("choices", {}))
-    return BuildPlan(tree=tree, runs=runs, choices=choices, material_prices="SRC")
+    return BuildPlan(
+        tree=tree, runs=runs, choices=choices, material_prices="SRC",
+        owned=overrides.pop("owned", {}),
+    )
 
 
 def _job(type_id, *, units=1, needed=1.0, job_cost=0.0, bought=(), built=None, time=None):
@@ -136,8 +136,23 @@ class TestEstimatePlan:
         assert estimates[PART_A].units_needed == 18  # 2 x 10 x 0.9
         assert estimates[PART_B].units_needed == 27
 
+    def test_owned_stock_of_a_built_input_reduces_what_is_built(self):
+        estimates = estimate_plan(_plan(runs=1, owned={PART_B: 2}))
+        assert estimates[PART_B].units_needed == 1
+        assert estimates[PART_B].runs == 1
+        # One PART_B instead of three: 20 + 10 GOO, and 5 + 5 FUEL.
+        assert estimates[GOO].units_needed == 30
+        assert estimates[FUEL].units_needed == 10
 
-class TestResultTotals:
+    def test_an_input_covered_by_owned_stock_is_not_built(self):
+        estimates = estimate_plan(_plan(runs=1, owned={PART_B: 5, GOO: 20}))
+        assert estimates[PART_B] == estimates[GOO]
+        assert estimates[GOO].units_needed == 0 and estimates[GOO].runs is None
+        # Nothing is built that needs FUEL.
+        assert FUEL not in estimates
+
+
+class TestResultCosts:
     def _result(self):
         result = BuildPlanResult(root_id=SHIP)
         result.jobs[SHIP] = _job(
@@ -154,49 +169,110 @@ class TestResultTotals:
         )
         return result
 
-    def test_total_is_the_sum_of_own_costs(self):
-        result = self._result()
-        assert result.total_cost == 110 + 16 + 104
-        assert result.cost_per_unit == 115
+    def _summary(self, result, **kwargs):
+        return summarize_costs(result, build_tree(SHIP, RECIPES), **kwargs)
 
-    def test_root_loaded_cost_equals_the_total(self):
-        result = self._result()
-        allocate_loaded_costs(result, build_tree(SHIP, RECIPES))
-        assert result.jobs[SHIP].loaded_cost == pytest.approx(result.total_cost)
+    def test_outlay_is_every_job_cost(self):
+        summary = self._summary(self._result())
+        assert (summary.materials, summary.job_fees, summary.other) == (210, 20, 0)
+        assert summary.outlay == 110 + 16 + 104
 
-    def test_unit_cost_charges_whole_runs_to_the_units_consumed(self):
+    def test_a_job_cost_is_spread_over_the_units_it_produces(self):
         result = self._result()
-        allocate_loaded_costs(result, build_tree(SHIP, RECIPES))
-        goo = result.jobs[GOO]
-        assert goo.leftover == 160
-        assert goo.unit_cost == pytest.approx(104 / 40)
+        costs = unit_costs(result, build_tree(SHIP, RECIPES))
+        assert result.jobs[GOO].leftover == 160
+        assert costs[GOO] == pytest.approx(104 / 200)
+        assert costs[PART_A] == pytest.approx((16 + 40 * 0.52) / 4)
 
-    def test_loaded_cost_is_shared_by_consumption(self):
+    def test_leftovers_are_credited_at_the_job_unit_cost(self):
+        summary = self._summary(self._result())
+        assert summary.leftover_value == pytest.approx(160 * 0.52)
+        assert summary.build_cost == pytest.approx(230 - 83.2)
+        assert summary.cost_per_unit == pytest.approx(73.4)
+
+    def test_build_cost_is_the_cost_of_the_final_units(self):
+        result = self._result()
+        costs = unit_costs(result, build_tree(SHIP, RECIPES))
+        summary = self._summary(result)
+        assert costs[SHIP] * result.units == pytest.approx(summary.build_cost)
+
+    def test_a_leftover_carries_its_share_of_built_inputs(self):
+        result = self._result()
+        result.jobs[SHIP].built_inputs[PART_A] = 3.0  # one PART_A is left over
+        result.jobs[PART_A].units_needed = 3
+        summary = self._summary(result)
+        assert summary.leftover_value == pytest.approx(160 * 0.52 + 9.2)
+
+    def test_cost_is_shared_by_consumption(self):
         result = self._result()
         result.jobs[SHIP].built_inputs[PART_B] = 6.0
         result.jobs[PART_B] = _job(PART_B, units=6, needed=6, built={GOO: 60.0})
         result.jobs[GOO].units_needed = 100
-        allocate_loaded_costs(result, build_tree(SHIP, RECIPES))
-        assert result.jobs[PART_A].loaded_cost == pytest.approx(16 + 104 * 0.4)
-        assert result.jobs[PART_B].loaded_cost == pytest.approx(104 * 0.6)
+        costs = unit_costs(result, build_tree(SHIP, RECIPES))
+        assert costs[PART_A] * 4 == pytest.approx(16 + 104 * 0.2)
+        assert costs[PART_B] * 6 == pytest.approx(104 * 0.3)
 
-    def test_an_unpriced_material_withholds_the_total(self):
+    def test_owned_stock_is_counted_at_its_buy_price(self):
+        result = self._result()
+        result.jobs[SHIP].bought = [MaterialLine(ORE, 60, 1.0, "SRC", owned_quantity=40)]
+        summary = self._summary(result)
+        assert (summary.materials, summary.owned_value) == (170, 40)
+        assert summary.build_cost == pytest.approx(146.8)
+
+    def test_owned_stock_can_be_left_out_of_the_cost(self):
+        result = self._result()
+        result.jobs[SHIP].bought = [MaterialLine(ORE, 60, 1.0, "SRC", owned_quantity=40)]
+        summary = self._summary(result, count_owned=False)
+        assert summary.owned_value == 40
+        assert summary.outlay == 190
+        assert summary.build_cost == pytest.approx(106.8)
+
+    def test_uncounted_owned_stock_does_not_inflate_the_leftover_credit(self):
+        result = self._result()
+        result.jobs[GOO].bought = [MaterialLine(ORE, 50, 1.0, "SRC", owned_quantity=50)]
+        counted = self._summary(result)
+        assert counted.leftover_value == pytest.approx(160 * 0.52)
+        left_out = self._summary(result, count_owned=False)
+        assert left_out.leftover_value == pytest.approx(160 * 54 / 200)
+        assert left_out.build_cost == pytest.approx(110 + 16 + 54 * 40 / 200)
+
+    def test_invention_is_added_per_final_unit(self):
+        result = self._result()
+        result.invention_cost_per_unit = 5.0
+        summary = self._summary(result)
+        assert summary.invention == 10
+        assert summary.outlay == 240
+        assert summary.cost_per_unit == pytest.approx(78.4)
+
+    def test_invention_can_be_left_out(self):
+        result = self._result()
+        result.invention_cost_per_unit = 5.0
+        summary = self._summary(result, include_invention=False)
+        assert summary.invention == 10
+        assert summary.outlay == 230
+
+    def test_an_unpriced_material_withholds_the_costs(self):
         result = self._result()
         result.jobs[GOO].bought.append(MaterialLine(77, 5, None, "SRC"))
-        allocate_loaded_costs(result, build_tree(SHIP, RECIPES))
         assert result.unpriced == {77}
         assert not result.complete
-        assert result.total_cost is None
-        assert result.cost_per_unit is None
+        assert self._summary(result) is None
         assert result.jobs[GOO].own_cost is None
         # Everything built from the unpriced job is unknown too.
-        assert result.jobs[SHIP].loaded_cost is None
+        costs = unit_costs(result, build_tree(SHIP, RECIPES))
+        assert costs[GOO] is None and costs[SHIP] is None
 
-    def test_a_failed_job_withholds_the_total(self):
+    def test_owned_stock_with_no_price_withholds_the_costs(self):
+        result = self._result()
+        result.jobs[GOO].bought.append(MaterialLine(77, 0, None, "SRC", owned_quantity=5))
+        assert result.unpriced == {77}
+        assert self._summary(result) is None
+
+    def test_a_failed_job_withholds_the_costs(self):
         result = self._result()
         result.errors[GOO] = "boom"
         assert not result.complete
-        assert result.total_cost is None
+        assert self._summary(result) is None
 
     def test_a_missing_root_job_is_not_complete(self):
         result = BuildPlanResult(root_id=SHIP)
@@ -204,18 +280,22 @@ class TestResultTotals:
         assert result.units == 0
 
 
-class TestShoppingList:
+class TestMaterialTotals:
     def test_sums_a_material_across_jobs_per_source(self):
         result = BuildPlanResult(root_id=SHIP)
         result.jobs[SHIP] = _job(SHIP, bought=[
-            MaterialLine(ORE, 100, 2.0, "SRC", volume=1.0),
+            MaterialLine(ORE, 100, 2.0, "SRC", volume=1.0, owned_quantity=20),
             MaterialLine(GOO, 5, 9.0, "OTHER"),
         ])
-        result.jobs[PART_A] = _job(PART_A, bought=[MaterialLine(ORE, 50, 2.0, "SRC", volume=0.5)])
-        lines = {(line.type_id, line.price_source): line for line in shopping_list(result)}
+        result.jobs[PART_A] = _job(PART_A, bought=[
+            MaterialLine(ORE, 50, 2.0, "SRC", volume=0.5, owned_quantity=10),
+        ])
+        lines = {(line.type_id, line.price_source): line for line in material_totals(result)}
         assert lines[(ORE, "SRC")].quantity == 150
         assert lines[(ORE, "SRC")].volume == 1.5
         assert lines[(ORE, "SRC")].cost == 300
+        assert lines[(ORE, "SRC")].owned_quantity == 30
+        assert lines[(ORE, "SRC")].owned_value == 60
         assert lines[(GOO, "OTHER")].quantity == 5
         # The source lines are untouched.
         assert result.jobs[SHIP].bought[0].quantity == 100
@@ -238,16 +318,11 @@ class TestCriticalPath:
 
 
 class TestStageFor:
-    @pytest.mark.parametrize("activity,group,is_root,expected", [
-        (MANUFACTURING, "Heavy Assault Cruiser", True, STAGE_FINAL),
-        (REACTION, "Composite", True, STAGE_FINAL),
-        (REACTION, "Intermediate Materials", False, STAGE_INTERMEDIATE_REACTIONS),
-        (REACTION, "Composite", False, STAGE_COMPOSITE_REACTIONS),
-        (REACTION, "Hybrid Polymers", False, STAGE_OTHER_REACTIONS),
-        (MANUFACTURING, "Fuel Block", False, STAGE_FUEL_BLOCKS),
-        (MANUFACTURING, "Construction Components", False, STAGE_COMPONENTS),
-        (MANUFACTURING, "Capital Construction Components", False, STAGE_COMPONENTS),
-        (MANUFACTURING, "Cruiser", False, STAGE_OTHER_MANUFACTURING),
+    @pytest.mark.parametrize("activity,is_root,expected", [
+        (MANUFACTURING, True, STAGE_FINAL),
+        (REACTION, True, STAGE_FINAL),
+        (REACTION, False, STAGE_REACTIONS),
+        (MANUFACTURING, False, STAGE_COMPONENTS),
     ])
-    def test_classifies(self, activity, group, is_root, expected):
-        assert stage_for(activity, group, is_root) == expected
+    def test_classifies(self, activity, is_root, expected):
+        assert stage_for(activity, is_root) == expected

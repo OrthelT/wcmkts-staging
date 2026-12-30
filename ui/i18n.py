@@ -807,7 +807,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "cost."
         ),
         "build_calc.title": "Build Calculator",
-        "build_calc.subtitle": "{item} × {runs} · ME {me} · TE {te}",
         "build_calc.recipes_unavailable": (
             "Blueprint data could not be read. Try again after the next database sync."
         ),
@@ -816,20 +815,46 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "No structure in range can build this item. Widen the location filter or show "
             "closed structures."
         ),
-        "build_calc.defaults_header": "1 · Defaults",
+        "build_calc.header_job": (
+            "**Runs:** :orange[{runs}] | **ME:** :blue[{me}]  **TE:** :blue[{te}]"
+        ),
+        "build_calc.header_units": "{units} units built",
+        "build_calc.header_not_calculated": "Select Calculate to price the build.",
+        "build_calc.header_profit_per_item": "Net profit per item",
+        "build_calc.header_total_profit": "Total profit ({units} built)",
+        "build_calc.header_after_tax": "after {tax} tax",
+        "build_calc.header_profit_help": (
+            "{market} sell price less {tax}% selling costs (sales tax plus broker fee) and "
+            "the build cost per item. The percentage is profit as a share of the build cost."
+        ),
+        "build_calc.header_market_prices": "Market prices",
+        "build_calc.header_price_line": "{market}: **{price}**",
+        "build_calc.header_price_line_total": "{market}: **{price}** :small[({total} tot.)]",
+        "build_calc.header_jita_delta": ":small[Jita delta: :{color}-badge[{delta}]]",
+        "build_calc.header_net_sell_price": "Sell price (after tax)",
+        "build_calc.header_net_sell_price_help": (
+            "{market} sell price less {tax}% sales tax and broker fee."
+        ),
+        "build_calc.header_costs_per_item": "Costs per item",
+        "build_calc.header_cost_materials": "materials",
+        "build_calc.header_cost_jobs": "job costs",
+        "build_calc.header_cost_other": "other",
+        "build_calc.header_cost_owned": "owned materials",
+        "build_calc.header_cost_invention": "invention",
+        "build_calc.header_cost_leftovers": "leftovers",
+        "build_calc.header_build_cost": "Build cost",
+        "build_calc.header_build_cost_help": (
+            "Per item, after leftover materials are credited."
+        ),
+        "build_calc.price_unavailable": "No sell price is available.",
+        "build_calc.structures_card": "Structures",
         "build_calc.final_structure": "Final product structure",
         "build_calc.component_structure": "Component structure",
         "build_calc.reaction_structure": "Reaction structure",
+        "build_calc.prices_card": "Prices and build depth",
         "build_calc.material_prices_help": (
-            "Price of every material you buy. A row in the job tables that is set to buy "
+            "Price of every material you buy. A row in the job pipeline that is set to buy "
             "uses its own price source."
-        ),
-        "build_calc.component_me": "Component ME",
-        "build_calc.component_te": "Component TE",
-        "build_calc.final_other_cost": "Other costs per unit",
-        "build_calc.final_other_cost_help": (
-            "Extra cost for each unit of the final product, such as the blueprint copy or "
-            "invention. Added to the total cost."
         ),
         "build_calc.depth_label": "Build depth",
         "build_calc.depth_none": "Buy all inputs",
@@ -839,132 +864,194 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_calc.depth_help": (
             "Which inputs are built by default. Components builds manufactured inputs and "
             "buys fuel blocks and reaction products. Components + reactions also runs the "
-            "reactions. Everything also builds fuel blocks. Each row in the job tables can "
-            "be changed separately."
+            "reactions. Everything also builds fuel blocks. Each row in the job pipeline "
+            "can be changed separately."
         ),
-        "build_calc.pipeline_header": "2 · Job pipeline",
-        "build_calc.pipeline_caption": (
-            "{built} of {total} buildable inputs will be built. Edit a row to change its "
-            "source, structure, efficiency or other costs. Quantities are estimates until "
-            "you calculate."
+        "build_calc.calculate": "Calculate",
+        "build_calc.plan_summary": (
+            "{built} of {total} buildable inputs are built · {count} jobs to price with "
+            "the EVE Ref cost API."
+        ),
+        "build_calc.plan_summary_no_inputs": (
+            "No buildable inputs · 1 job to price with the EVE Ref cost API."
+        ),
+        "build_calc.progress": "Pricing jobs: {current} of {total}",
+        "build_calc.invalid_structures": (
+            "No structure that can run the job is selected for: {items}. Choose a structure "
+            "in the job pipeline or change the structures above."
+        ),
+        "build_calc.results_stale": (
+            "The settings changed after these results were calculated. Select Calculate "
+            "to update them."
+        ),
+        "build_calc.no_results_yet": "Select Calculate to price the build.",
+        "build_calc.advanced_options": "Advanced options",
+        "build_calc.component_me": "Component ME",
+        "build_calc.component_te": "Component TE",
+        "build_calc.final_other_cost": "Other costs per unit",
+        "build_calc.final_other_cost_help": (
+            "Extra cost for each unit of the final product, such as the blueprint copy. "
+            "Added to the build cost."
+        ),
+        "build_calc.sales_tax": "Sales tax %",
+        "build_calc.local_broker_fee": "{market} broker fee %",
+        "build_calc.jita_broker_fee": "Jita broker fee %",
+        "build_calc.taxes_help": (
+            "Selling costs, in percent of the sell price. Changing them updates the profit "
+            "figures without a new calculation."
+        ),
+        "build_calc.include_invention": "Include invention cost",
+        "build_calc.include_invention_help": (
+            "Adds EVE Ref's invention estimate to the build cost of a Tech II product. "
+            "Other products have no invention cost."
+        ),
+        "build_calc.owned_header": "Owned materials",
+        "build_calc.owned_label": "Materials you already have",
+        "build_calc.owned_placeholder": "Tritanium 1000000\nFernite Carbide 5000",
+        "build_calc.owned_help": (
+            "One item per line: name, then quantity, separated by a tab or spaces. A copy "
+            "from the EVE inventory or a Multibuy list works. Owned materials are used "
+            "before anything is bought or built."
+        ),
+        "build_calc.owned_count_value": "Count owned materials in the build cost",
+        "build_calc.owned_count_value_help": (
+            "On: owned materials are charged at the price they would cost to buy. Off: "
+            "owned materials are free, and only what you still buy is charged. Changing "
+            "this needs no new calculation."
+        ),
+        "build_calc.owned_empty": "Nothing pasted. Every input is bought or built.",
+        "build_calc.owned_unreadable": "The pasted list could not be read. Nothing is deducted.",
+        "build_calc.owned_summary": "{used} of {count} pasted items are used by this build.",
+        "build_calc.owned_unused": "Not used by this build: {items}.",
+        "build_calc.owned_errors": "Some lines were not read",
+        "build_calc.pipeline_header": "Job pipeline",
+        "build_calc.pipeline_help": (
+            "Each row is an input that can be built. **Build or buy** is a select list: "
+            "double-click the cell to build the item, or to buy it at ESI average, Jita "
+            "sell or Jita buy. **Structure**, **ME**, **TE** and **Other/unit** are edited "
+            "the same way. An empty quantity means nothing in the plan uses that input."
         ),
         "build_calc.pipeline_empty": "This item has no buildable inputs. Every material is bought.",
-        "build_calc.manufacturing_jobs": "Manufacturing jobs",
-        "build_calc.reaction_jobs": "Reaction jobs",
+        "build_calc.pipeline_stage": "**{stage}** · {built} of {total} built",
+        "build_calc.pipeline_final": (
+            "**{stage}** · {item}, {runs} runs, ME {me}, TE {te}, in {structure}. Runs, ME "
+            "and TE are set in the sidebar."
+        ),
         "build_calc.reaction_structures_note": (
             "Reaction structures are every Athanor and Tatara in the structure list. The list "
             "does not record whether a reactor is fitted, so check the one you choose."
         ),
-        "build_calc.invalid_structures": (
-            "No structure that can run the job is selected for: {items}. Choose a structure "
-            "in the table or change the defaults."
-        ),
         "build_calc.source_build": "Build",
         "build_calc.source_buy": "Buy · {source}",
-        "build_calc.status_build": "🔨 Build",
-        "build_calc.status_buy": "🛒 Buy",
-        "build_calc.status_not_needed": "Not needed",
-        "build_calc.calculate": "Calculate",
         "build_calc.reset_overrides": "Reset overrides",
         "build_calc.reset_overrides_help": (
-            "Clear every edit in the job tables and return to the defaults."
-        ),
-        "build_calc.taxes": "Taxes",
-        "build_calc.sales_tax": "Sales tax %",
-        "build_calc.local_broker_fee": "{market} broker fee %",
-        "build_calc.jita_broker_fee": "Jita broker fee %",
-        "build_calc.request_count": "{count} jobs to price with the EVE Ref cost API.",
-        "build_calc.progress": "Pricing jobs: {current} of {total}",
-        "build_calc.no_results_yet": "Set up the jobs above, then select Calculate.",
-        "build_calc.results_header": "3 · Results",
-        "build_calc.results_stale": (
-            "The settings changed after these results were calculated. Select Calculate "
-            "to update them."
+            "Clear every edit in the job pipeline and return to the defaults."
         ),
         "build_calc.job_failed": "{item}: {error}",
         "build_calc.unpriced_materials": "No price is available for: {items}.",
         "build_calc.totals_withheld": (
             "Totals are not shown because some jobs or materials could not be priced."
         ),
-        "build_calc.total_cost": "Total cost",
-        "build_calc.cost_per_unit": "Cost per unit",
-        "build_calc.cost_per_unit_help": "Total cost divided by {units} units.",
+        "build_calc.pnl_header": "Profit and loss",
+        "build_calc.pnl_caption": "{units} × {item}. ISK totals; costs are in parentheses.",
+        "build_calc.pnl_help": (
+            "Whole runs are paid for, so a job can make more than the build uses. Leftover "
+            "materials is the cost of those spare units, at each job's cost per unit. It is "
+            "deducted, so the build cost covers only the units built. Owned materials are "
+            "valued at the price they would cost to buy."
+        ),
+        "build_calc.pnl_alt": "Profit and loss statement for {item}, by sell market",
+        "build_calc.pnl_revenue": "Sales revenue",
+        "build_calc.pnl_sales_tax": "Sales tax",
+        "build_calc.pnl_broker_fee": "Broker fee",
+        "build_calc.pnl_net_revenue": "Net revenue",
+        "build_calc.pnl_materials": "Materials bought",
+        "build_calc.pnl_owned": "Owned materials used",
+        "build_calc.pnl_owned_excluded": "Owned materials used (not counted: {value})",
+        "build_calc.pnl_job_fees": "Job costs",
+        "build_calc.pnl_other": "Other costs",
+        "build_calc.pnl_invention": "Invention",
+        "build_calc.pnl_invention_excluded": "Invention (not counted: {value})",
+        "build_calc.pnl_outlay": "Total costs",
+        "build_calc.pnl_leftovers": "Leftover materials",
+        "build_calc.pnl_build_cost": "Build cost",
+        "build_calc.pnl_profit": "Profit",
+        "build_calc.pnl_margin": "Margin",
+        "build_calc.pnl_unit_cost": "Build cost per unit",
+        "build_calc.pnl_unit_profit": "Profit per unit",
         "build_calc.build_time": "Longest job chain: {time}",
-        "build_calc.sell_at": "{market} sell price",
-        "build_calc.profit_delta": "{profit} ISK profit per unit · {margin} margin",
-        "build_calc.price_unavailable": "No sell price is available.",
-        "build_calc.profit_help": (
-            "Profit is the sell price less {tax}% selling costs (sales tax plus broker fee) "
-            "and the cost per unit. Margin is profit as a share of the sell price."
-        ),
-        "build_calc.invention_hint": (
-            "Invention is not included. EVE Ref estimates it at {cost} ISK per unit. Add it "
-            "under Other costs per unit if you invent the blueprint."
-        ),
         "build_calc.stage_table_header": "Cost by stage",
+        "build_calc.stage_alt": "Materials, job costs and subtotal for each build stage",
         "build_calc.jobs_table_header": "Jobs",
+        "build_calc.jobs_alt": "Runs, units, leftovers and cost of every job in the build",
         "build_calc.shopping_header": "Shopping list",
+        "build_calc.shopping_alt": "Materials to buy, with quantity, price and cost",
         "build_calc.shopping_caption": "{count} items · {volume} m³. Paste into EVE Multibuy:",
-        "build_calc.leftover_note": (
-            "Whole runs are charged. Leftover units worth {value} ISK are included in the "
-            "total and not credited."
+        "build_calc.shopping_empty": "Nothing to buy. Owned materials cover every input.",
+        "build_calc.owned_table_header": "Owned materials used",
+        "build_calc.owned_alt": "Owned materials the build uses, with their value",
+        "build_calc.owned_table_caption": (
+            "Valued at the price each item would cost to buy. Counted in the build cost."
         ),
-        "build_calc.stage_intermediate_reactions": "Intermediate reactions",
-        "build_calc.stage_other_reactions": "Other reactions",
-        "build_calc.stage_composite_reactions": "Composite reactions",
-        "build_calc.stage_fuel_blocks": "Fuel blocks",
+        "build_calc.owned_table_caption_excluded": (
+            "Valued at the price each item would cost to buy. Not counted in the build cost."
+        ),
+        "build_calc.stage_reactions": "Reactions",
         "build_calc.stage_components": "Components",
-        "build_calc.stage_other_manufacturing": "Other manufacturing",
         "build_calc.stage_final": "Final product",
         "build_calc.column_item": "Item",
-        "build_calc.column_group": "Group",
-        "build_calc.column_status": "Status",
-        "build_calc.column_status_help": (
-            "Not needed: nothing that is built uses this input, because a job above it is "
-            "bought."
-        ),
-        "build_calc.column_est_units": "Est. qty",
+        "build_calc.column_est_units": "Qty needed",
         "build_calc.column_est_help": (
-            "Units needed, estimated from blueprint ME only. Structure and rig bonuses "
-            "lower the calculated quantity."
+            "Units needed after owned materials, estimated from blueprint ME only. "
+            "Structure and rig bonuses lower the calculated quantity. Empty: nothing in the "
+            "plan uses this input."
         ),
-        "build_calc.column_est_runs": "Est. runs",
-        "build_calc.column_source": "Source",
-        "build_calc.column_source_help": "Build the item, or buy it at the chosen price.",
+        "build_calc.column_source": "Build or buy",
+        "build_calc.column_source_help": (
+            "Select list. Build the item, or buy it at the chosen price. Double-click the "
+            "cell to change it."
+        ),
         "build_calc.column_structure": "Structure",
         "build_calc.column_structure_help": (
-            "Where the job runs. Starts as the default structure above. Ignored for a row "
-            "that is bought."
+            "Select list. Where the job runs. Starts as the structure chosen for this stage. "
+            "Ignored for a row that is bought."
         ),
         "build_calc.column_other": "Other/unit",
         "build_calc.column_other_help": (
-            "Extra cost for each unit needed, such as a blueprint copy. Applies to built and "
-            "bought rows."
+            "Extra cost for each unit the job produces, such as a blueprint copy. Ignored "
+            "for a row that is bought."
         ),
         "build_calc.column_stage": "Stage",
         "build_calc.column_jobs": "Jobs",
-        "build_calc.column_materials_cost": "Bought materials",
+        "build_calc.column_materials_cost": "Materials",
         "build_calc.column_materials_cost_help": (
             "Materials bought for the jobs in this stage. Inputs built in an earlier stage "
             "are counted there."
         ),
-        "build_calc.column_job_cost": "Job fees",
+        "build_calc.column_job_cost": "Job costs",
         "build_calc.column_job_cost_help": "System cost index, facility tax and SCC surcharge.",
-        "build_calc.column_other_total": "Other costs",
+        "build_calc.column_other_total": "Other",
         "build_calc.column_subtotal": "Subtotal",
+        "build_calc.column_subtotal_help": (
+            "Spent in this stage, before leftover materials are credited."
+        ),
         "build_calc.column_share": "Share",
         "build_calc.column_runs": "Runs",
         "build_calc.column_units": "Units",
         "build_calc.column_leftover": "Leftover",
-        "build_calc.column_leftover_help": "Units produced beyond what the plan needs.",
-        "build_calc.column_own_cost": "Own cost",
+        "build_calc.column_leftover_help": (
+            "Units produced beyond what the plan needs. Their cost is credited as leftover "
+            "materials."
+        ),
+        "build_calc.column_own_cost": "Job total",
         "build_calc.column_own_cost_help": (
-            "Bought materials, job fees and other costs of this job. Built inputs are not "
+            "Bought materials, job costs and other costs of this job. Built inputs are not "
             "included."
         ),
         "build_calc.column_unit_cost": "Build/unit",
         "build_calc.column_unit_cost_help": (
-            "Cost of this job and every built input below it, per unit needed."
+            "Cost of one unit: this job and every built input below it, spread over the "
+            "units produced."
         ),
         "build_calc.column_market_price": "Buy/unit",
         "build_calc.column_market_price_help": "Price of the item at the default price source.",
@@ -978,6 +1065,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_calc.column_price_source": "Price source",
         "build_calc.column_cost": "Cost",
         "build_calc.column_volume": "Volume (m³)",
+        "build_calc.column_owned_used": "Used",
+        "build_calc.column_owned_value": "Value",
+        "build_calc.column_owned_value_help": "Quantity used at the price it would cost to buy.",
         "hit_list.title": "{market_name} Doctrine Hit List",
         "hit_list.description": (
             "What the market is missing to reach doctrine targets and to cover the "

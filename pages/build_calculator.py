@@ -2,12 +2,14 @@
 
 The user picks a product in the sidebar, then decides for each buildable
 input whether to build it (and where) or buy it. Calculate prices every job
-through BuildCalculatorService.
+through BuildCalculatorService. Taxes, the invention toggle and the owned
+materials toggle are applied when the results are shown, so changing them
+needs no new calculation.
 """
 
 import math
 from dataclasses import dataclass
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 
 import pandas as pd
 import streamlit as st
@@ -16,20 +18,24 @@ from millify import millify
 from domain.build_plan import (
     MANUFACTURING,
     REACTION,
+    STAGE_COMPONENTS,
     STAGE_ORDER,
+    STAGE_REACTIONS,
     BuildPlan,
     BuildPlanResult,
     BuildTree,
+    CostSummary,
     Estimate,
     JobChoice,
     critical_path_seconds,
     estimate_plan,
-    shopping_list,
+    material_totals,
     stage_for,
+    summarize_costs,
+    unit_costs,
 )
 from logging_config import setup_logging
 from pages.components.build_inputs import (
-    BuildItem,
     ensure_industry_index,
     price_source_label,
     render_include_closed,
@@ -44,6 +50,7 @@ from repositories import get_market_repository, get_sde_repository
 from services import get_price_service
 from services.build_calculator_service import get_build_calculator_service
 from services.build_cost_service import PRICE_SOURCE_MAP, get_build_cost_service
+from services.pricer_service import get_pricer_service
 from settings_service import SettingsService
 from state import get_active_language
 from ui.i18n import translate_text
@@ -57,8 +64,15 @@ DEFAULT_PRESET = "reactions"
 EDITABLE_COLUMNS = ("source", "structure", "me", "te", "other")
 FRAGMENT_KEY = "build_calculator_body"
 RESULT_KEY = "build_calc_result"
+OWNED_KEY = "build_calc_owned"
 MAX_UNSCROLLED_ROWS = 20
 SCROLLED_TABLE_HEIGHT = 740
+SHIP_CATEGORY_ID = 6
+HEADER_MIN_COLUMN_WIDTH = 170
+# The job pipeline lists inputs in build order, one table per stage.
+PIPELINE_STAGES = ((STAGE_REACTIONS, REACTION), (STAGE_COMPONENTS, MANUFACTURING))
+# P&L lines that total the lines above them.
+PNL_SUBTOTALS = ("net_revenue", "outlay", "build_cost", "profit")
 
 
 # =============================================================================
@@ -98,14 +112,12 @@ def pipeline_frame(
         if node.type_id == tree.root_id or node.recipe.activity != activity:
             continue
         info = details.get(node.type_id, {})
-        group_name = info.get("groupName") or ""
-        builds = default_builds(preset, activity, group_name)
+        builds = default_builds(preset, activity, info.get("groupName") or "")
         manufacturing = activity == MANUFACTURING
         rows.append(
             {
                 "type_id": node.type_id,
                 "item": info.get("typeName") or str(node.type_id),
-                "group": group_name,
                 "depth": node.depth,
                 "source": SOURCE_BUILD if builds else buy_source,
                 "structure": default_structure,
@@ -114,7 +126,7 @@ def pipeline_frame(
                 "other": 0.0,
             }
         )
-    columns = ["type_id", "item", "group", "depth", *EDITABLE_COLUMNS]
+    columns = ["type_id", "item", "depth", *EDITABLE_COLUMNS]
     frame = pd.DataFrame(rows, columns=columns)
     return frame.sort_values(["depth", "item"], kind="stable").set_index("type_id")
 
@@ -157,26 +169,21 @@ def choices_from_frame(
     return choices
 
 
-def with_estimates(
-    frame: pd.DataFrame, estimates: Mapping[int, Estimate], labels: Mapping[str, str]
-) -> pd.DataFrame:
-    """Add the status and estimate columns a pipeline table displays."""
+def with_estimates(frame: pd.DataFrame, estimates: Mapping[int, Estimate]) -> pd.DataFrame:
+    """Add ``est_units``: the estimated quantity needed, blank for an input nothing uses."""
     shown = frame.copy()
-    statuses, units, runs = [], [], []
-    for type_id, source in zip(shown.index, shown["source"]):
-        estimate = estimates.get(type_id)
-        if estimate is None:
-            statuses.append(labels["not_needed"])
-            units.append(None)
-            runs.append(None)
-        else:
-            statuses.append(labels["build"] if source == SOURCE_BUILD else labels["buy"])
-            units.append(estimate.units_needed)
-            runs.append(estimate.runs)
-    shown["status"] = statuses
+    units = [estimates[t].units_needed if t in estimates else None for t in shown.index]
     shown["est_units"] = pd.array(units, dtype="Int64")
-    shown["est_runs"] = pd.array(runs, dtype="Int64")
     return shown
+
+
+def owned_quantities(items: Sequence) -> dict[int, float]:
+    """Total quantity per type_id from parsed items (``type_id`` and ``quantity``)."""
+    owned: dict[int, float] = {}
+    for item in items:
+        if item.type_id is not None and item.quantity > 0:
+            owned[int(item.type_id)] = owned.get(int(item.type_id), 0.0) + item.quantity
+    return owned
 
 
 def plan_signature(plan: BuildPlan, estimates: Mapping[int, Estimate]) -> tuple:
@@ -187,7 +194,13 @@ def plan_signature(plan: BuildPlan, estimates: Mapping[int, Estimate]) -> tuple:
     """
     root = plan.tree.root_id
     reached = sorted([root, *estimates])
-    return (root, plan.runs, plan.material_prices, tuple((t, plan.choices[t]) for t in reached))
+    return (
+        root,
+        plan.runs,
+        plan.material_prices,
+        tuple((t, plan.choices[t]) for t in reached),
+        tuple(sorted(plan.owned.items())),
+    )
 
 
 def validate_plan(
@@ -219,10 +232,37 @@ def validate_plan(
 # =============================================================================
 
 
+@dataclass(frozen=True)
+class Sale:
+    """Selling the final product in one market. Rates are percent of the price."""
+
+    market: str
+    unit_price: Optional[float]  # None when no sell price is available
+    sales_tax_pct: float
+    broker_fee_pct: float
+
+    @property
+    def tax_pct(self) -> float:
+        return self.sales_tax_pct + self.broker_fee_pct
+
+    @property
+    def net_unit_price(self) -> Optional[float]:
+        """What one unit brings in after sales tax and broker fee."""
+        if self.unit_price is None:
+            return None
+        return self.unit_price * (1 - self.tax_pct / 100)
+
+
 def jobs_frame(
-    result: BuildPlanResult, tree: BuildTree, details: Mapping[int, dict]
+    result: BuildPlanResult,
+    tree: BuildTree,
+    details: Mapping[int, dict],
+    costs: Mapping[int, Optional[float]],
 ) -> pd.DataFrame:
-    """One row per priced job, in build order (deepest inputs first)."""
+    """One row per priced job, in build order (deepest inputs first).
+
+    ``costs`` is the cost of one produced unit per job, from ``unit_costs()``.
+    """
     rows = []
     for level in reversed(tree.by_depth()):
         for node in sorted(level, key=lambda n: details.get(n.type_id, {}).get("typeName", "")):
@@ -230,14 +270,12 @@ def jobs_frame(
             if job is None:
                 continue
             info = details.get(node.type_id, {})
-            is_root = node.type_id == tree.root_id
-            unit_cost, market = job.unit_cost, job.market_unit_price
+            unit_cost, market = costs.get(node.type_id), job.market_unit_price
             rows.append(
                 {
                     "type_id": node.type_id,
                     "item": info.get("typeName") or str(node.type_id),
-                    "stage": stage_for(job.activity, info.get("groupName") or "", is_root),
-                    "structure": job.structure_name,
+                    "stage": stage_for(job.activity, node.type_id == tree.root_id),
                     "runs": job.runs,
                     "units": job.units,
                     "leftover": job.leftover,
@@ -254,7 +292,7 @@ def jobs_frame(
 
 
 def stage_frame(jobs: pd.DataFrame) -> pd.DataFrame:
-    """Cost per stage, in build order, from a jobs frame."""
+    """What was spent in each stage, in build order, from a jobs frame."""
     stages = (
         jobs.groupby("stage")
         .agg(
@@ -273,7 +311,10 @@ def stage_frame(jobs: pd.DataFrame) -> pd.DataFrame:
 
 
 def shopping_frame(result: BuildPlanResult, names: Mapping[int, str]) -> pd.DataFrame:
-    """Every bought material with quantity, price and cost, largest cost first."""
+    """Every material to buy with quantity, price and cost, largest cost first.
+
+    Owned stock is already deducted; a material it covers in full is left out.
+    """
     rows = [
         {
             "type_id": line.type_id,
@@ -284,7 +325,8 @@ def shopping_frame(result: BuildPlanResult, names: Mapping[int, str]) -> pd.Data
             "cost": line.cost,
             "volume": line.volume,
         }
-        for line in shopping_list(result)
+        for line in material_totals(result)
+        if line.quantity > 0
     ]
     frame = pd.DataFrame(
         rows,
@@ -292,6 +334,25 @@ def shopping_frame(result: BuildPlanResult, names: Mapping[int, str]) -> pd.Data
                  "volume"],
     )
     return frame.sort_values("cost", ascending=False, na_position="first", kind="stable")
+
+
+def owned_frame(result: BuildPlanResult, names: Mapping[int, str]) -> pd.DataFrame:
+    """Owned stock the plan uses: one row per item with its value, largest first."""
+    rows = [
+        {
+            "type_id": line.type_id,
+            "type_name": names.get(line.type_id) or str(line.type_id),
+            "quantity": line.owned_quantity,
+            "value": line.owned_value,
+        }
+        for line in material_totals(result)
+        if line.owned_quantity > 0
+    ]
+    frame = pd.DataFrame(rows, columns=["type_id", "type_name", "quantity", "value"])
+    frame = frame.groupby(["type_id", "type_name"], as_index=False).agg(
+        quantity=("quantity", "sum"), value=("value", lambda s: s.sum(min_count=len(s)))
+    )
+    return frame.sort_values("value", ascending=False, na_position="first", kind="stable")
 
 
 def build_multibuy(shopping: pd.DataFrame) -> str:
@@ -304,6 +365,61 @@ def net_profit(sell_price: float, cost_per_unit: float, tax_pct: float) -> tuple
     """(profit per unit, margin) after selling costs of ``tax_pct`` percent of the price."""
     profit = sell_price * (1 - tax_pct / 100) - cost_per_unit
     return profit, profit / sell_price
+
+
+def pnl_frame(summary: CostSummary, sales: Sequence[Sale]) -> pd.DataFrame:
+    """Profit and loss statement: one row per line, one column per market in ``sales``.
+
+    Indexed by line key. Amounts are ISK totals for every unit built; costs
+    and deductions are negative. ``margin`` is profit as a share of revenue.
+    A market with no sell price has no revenue, profit or margin.
+    """
+    owned = summary.owned_value if summary.owned_counted else 0.0
+    invention = summary.invention if summary.invention_counted else 0.0
+    costs = {
+        "materials": -summary.materials,
+        "owned": -owned,
+        "job_fees": -summary.job_fees,
+        "other": -summary.other,
+    }
+    if summary.invention is not None:
+        costs["invention"] = -invention
+    costs |= {
+        "outlay": -summary.outlay,
+        "leftovers": summary.leftover_value,
+        "build_cost": -summary.build_cost,
+    }
+    columns = {}
+    for sale in sales:
+        if sale.unit_price is None:
+            revenue = dict.fromkeys(("revenue", "sales_tax", "broker_fee", "net_revenue"))
+            profit = margin = unit_profit = None
+        else:
+            gross = sale.unit_price * summary.units
+            revenue = {
+                "revenue": gross,
+                "sales_tax": -gross * sale.sales_tax_pct / 100,
+                "broker_fee": -gross * sale.broker_fee_pct / 100,
+                "net_revenue": sale.net_unit_price * summary.units,
+            }
+            profit = revenue["net_revenue"] - summary.build_cost
+            margin = profit / gross if gross else None
+            unit_profit = profit / summary.units if summary.units else None
+        columns[sale.market] = revenue | costs | {
+            "profit": profit,
+            "margin": margin,
+            "unit_cost": None if summary.cost_per_unit is None else -summary.cost_per_unit,
+            "unit_profit": unit_profit,
+        }
+    return pd.DataFrame(columns, dtype="float64")
+
+
+def format_isk(value) -> str:
+    """Whole ISK with thousands separators; a deduction in parentheses; blank when unknown."""
+    if value is None or pd.isna(value):
+        return "–"
+    rounded = round(value)
+    return f"({-rounded:,})" if rounded < 0 else f"{rounded:,}"
 
 
 def format_duration(seconds: float) -> str:
@@ -328,7 +444,9 @@ class _Context:
     market_name: str
     item_type_id: int
     item_name: str
+    item_display_name: str
     item_group_id: Optional[int]
+    item_category_id: Optional[int]
     runs: int
     me: int
     te: int
@@ -337,6 +455,8 @@ class _Context:
     final_structures: list
     component_structures: list
     reaction_structures: list
+    local_price: Optional[float]  # sell price of the product; None when unavailable
+    jita_price: Optional[float]
 
 
 def _structure_select(label: str, structures: list, key: str, preferred: Optional[int] = None):
@@ -356,7 +476,8 @@ def _structure_select(label: str, structures: list, key: str, preferred: Optiona
 
 
 def _pipeline_editor(
-    shown: pd.DataFrame, activity: str, structure_names: list[str], key: str, lang: str
+    shown: pd.DataFrame, activity: str, structure_names: list[str], key: str, alt: str,
+    lang: str,
 ) -> None:
     def t(name: str) -> str:
         return translate_text(lang, f"build_calc.{name}")
@@ -368,27 +489,24 @@ def _pipeline_editor(
         )
         for name, source_id in PRICE_SOURCE_MAP.items()
     }
-    manufacturing = activity == MANUFACTURING
-    column_order = ["item", "group", "status", "est_units", "est_runs", "source", "structure"]
-    if manufacturing:
+    column_order = ["item", "est_units", "source", "structure"]
+    if activity == MANUFACTURING:
         column_order += ["me", "te"]
     column_order.append("other")
     st.data_editor(
         shown,
         key=key,
+        alt=alt,
         hide_index=True,
         # Every row is visible up to a screenful, so the pipeline reads without inner scrolling.
         height="content" if len(shown) <= MAX_UNSCROLLED_ROWS else SCROLLED_TABLE_HEIGHT,
         column_order=column_order,
-        disabled=["item", "group", "status", "est_units", "est_runs"],
+        disabled=["item", "est_units"],
         column_config={
             "item": st.column_config.TextColumn(t("column_item"), pinned=True, width=230),
-            "group": st.column_config.TextColumn(t("column_group"), width=110),
-            "status": st.column_config.TextColumn(t("column_status"), help=t("column_status_help")),
             "est_units": st.column_config.NumberColumn(
                 t("column_est_units"), help=t("column_est_help"), format="localized"
             ),
-            "est_runs": st.column_config.NumberColumn(t("column_est_runs"), format="localized"),
             "source": st.column_config.SelectboxColumn(
                 t("column_source"),
                 options=sources,
@@ -408,9 +526,74 @@ def _pipeline_editor(
     )
 
 
+def _parse_owned(text: str):
+    """Parse pasted materials with the Pricer's parser. Returns None when it fails.
+
+    The result is kept in session state for as long as the text is unchanged,
+    so other edits on the page do not repeat the SDE lookups.
+    """
+    cached = st.session_state.get(OWNED_KEY)
+    if cached is None or cached["text"] != text:
+        try:
+            parsed = get_pricer_service().parse_items(text)
+        except Exception as e:
+            logger.error(f"Owned materials could not be parsed: {e}")
+            return None
+        cached = {"text": text, "parsed": parsed}
+        st.session_state[OWNED_KEY] = cached
+    return cached["parsed"]
+
+
+def _owned_input(tree: BuildTree, lang: str) -> tuple[dict[int, float], bool]:
+    """Render the owned-materials paste box.
+
+    Returns the owned quantity of every pasted type this build can use, and
+    whether owned stock counts toward the build cost.
+    """
+    def t(name: str, **kwargs) -> str:
+        return translate_text(lang, f"build_calc.{name}", **kwargs)
+
+    col_text, col_info = st.columns([3, 2])
+    text = col_text.text_area(
+        t("owned_label"),
+        height=160,
+        placeholder=t("owned_placeholder"),
+        help=t("owned_help"),
+        key="bc_owned_text",
+    )
+    with col_info:
+        count_value = st.toggle(
+            t("owned_count_value"), value=True, help=t("owned_count_value_help"),
+            key="bc_owned_count",
+        )
+        text = (text or "").strip()
+        if not text:
+            st.caption(t("owned_empty"))
+            return {}, count_value
+        parsed = _parse_owned(text)
+        if parsed is None:
+            st.error(t("owned_unreadable"))
+            return {}, count_value
+
+        usable_ids = {
+            material_id for node in tree.nodes.values() for material_id, _ in node.recipe.materials
+        }
+        quantities = owned_quantities(parsed.items)
+        owned = {type_id: qty for type_id, qty in quantities.items() if type_id in usable_ids}
+        st.caption(t("owned_summary", used=len(owned), count=len(quantities)))
+        unused = sorted(
+            {item.display_name for item in parsed.items if item.type_id not in usable_ids}
+        )
+        if unused:
+            st.caption(t("owned_unused", items=", ".join(unused)))
+        if parsed.errors:
+            st.warning("\n".join(f"- {error}" for error in parsed.errors), title=t("owned_errors"))
+    return owned, count_value
+
+
 @st.fragment(key=FRAGMENT_KEY)
 def render_body(ctx: _Context) -> None:
-    """Defaults, job pipeline and results. Edits here rerun only this fragment."""
+    """Header, settings, job pipeline and results. Edits here rerun only this fragment."""
     lang = ctx.language_code
     settings = SettingsService()
     cost_service = get_build_cost_service()
@@ -420,15 +603,16 @@ def render_body(ctx: _Context) -> None:
     def t(name: str, **kwargs) -> str:
         return translate_text(lang, f"build_calc.{name}", **kwargs)
 
-    # ---- 1. Defaults ---------------------------------------------------
+    # The header shows the result, which is known only at the end of the run.
+    header = st.container()
 
+    # ---- Settings ------------------------------------------------------
     config_grid = st.grid(2)
-    
-    with config_grid.cell():
+    with config_grid.card(t("structures_card"), icon=":material/factory:"):
         final_id = _structure_select(
-                t("final_structure"), ctx.final_structures, "bc_final_structure",
-                settings.default_material_structure_id,
-            )
+            t("final_structure"), ctx.final_structures, "bc_final_structure",
+            settings.default_material_structure_id,
+        )
         component_id = _structure_select(
             t("component_structure"), ctx.component_structures, "bc_component_structure",
             settings.default_material_structure_id,
@@ -436,20 +620,17 @@ def render_body(ctx: _Context) -> None:
         reaction_id = _structure_select(
             t("reaction_structure"), ctx.reaction_structures, "bc_reaction_structure"
         )
-    with config_grid.cell():
-        # Material price source
+    with config_grid.card(t("prices_card"), icon=":material/sell:"):
         source_name = st.segmented_control(
             label=translate_text(lang, "build_costs.material_price_source_label"),
             options=list(PRICE_SOURCE_MAP),
-            selection_mode="single",
-            key="bc_material_prices",
+            default=list(PRICE_SOURCE_MAP)[0],
+            required=True,
             format_func=lambda name: price_source_label(name, lang),
             help=t("material_prices_help"),
-            default=list(PRICE_SOURCE_MAP)[0],
+            key="bc_material_prices",
         )
         material_prices = PRICE_SOURCE_MAP[source_name]
-
-        # Build coat presets 
         preset = st.segmented_control(
             t("depth_label"),
             PRESETS,
@@ -460,11 +641,14 @@ def render_body(ctx: _Context) -> None:
             key="bc_depth",
         )
 
-    # Advanced Options
-    with st.expander("Advanced Options", expanded=False):
-        default_me, default_te = settings.build_calculator_component_efficiency
-        col_me, col_te, col_other = st.columns([1, 1, 2], divider=True)
+    # Calculate sits here, above the less used settings. It is drawn further
+    # down, once the plan those settings produce is known.
+    actions = st.container()
 
+    with st.expander(t("advanced_options"), icon=":material/tune:"):
+        default_me, default_te = settings.build_calculator_component_efficiency
+        tax_defaults = settings.build_calculator_tax_pct
+        col_me, col_te, col_other = st.columns(3)
         component_me = col_me.number_input(
             t("component_me"), min_value=0, max_value=10, value=default_me, key="bc_component_me"
         )
@@ -480,17 +664,41 @@ def render_body(ctx: _Context) -> None:
             help=t("final_other_cost_help"),
             key="bc_final_other",
         )
-    # ---- 2. Pipeline ---------------------------------------------------
+        col_sales, col_local, col_jita = st.columns(3)
+        sales_tax = col_sales.number_input(
+            t("sales_tax"), 0.0, 100.0, tax_defaults["sales_tax"], step=0.1,
+            help=t("taxes_help"), key="bc_sales_tax",
+        )
+        local_broker = col_local.number_input(
+            t("local_broker_fee", market=ctx.market_name), 0.0, 100.0,
+            tax_defaults["local_broker_fee"], step=0.1, key="bc_local_broker",
+        )
+        jita_broker = col_jita.number_input(
+            t("jita_broker_fee"), 0.0, 100.0, tax_defaults["jita_broker_fee"], step=0.1,
+            key="bc_jita_broker",
+        )
+        include_invention = st.toggle(
+            t("include_invention"), value=True, help=t("include_invention_help"),
+            key="bc_include_invention",
+        )
+
+    with st.expander(t("owned_header"), icon=":material/inventory_2:"):
+        owned, count_owned = _owned_input(tree, lang)
+
+    # ---- Plan ----------------------------------------------------------
     structures = {
         s.structure_id: s
         for s in [*ctx.final_structures, *ctx.component_structures, *ctx.reaction_structures]
     }
     structure_ids = {s.structure: s.structure_id for s in structures.values()}
     reaction_ids = {s.structure_id for s in ctx.reaction_structures}
-    manufacturing_names = sorted(
-        s.structure for s in structures.values() if s.structure_id not in reaction_ids
-    )
-    reaction_names = sorted(s.structure for s in ctx.reaction_structures)
+    structure_names = {
+        MANUFACTURING: sorted(
+            s.structure for s in structures.values() if s.structure_id not in reaction_ids
+        ),
+        REACTION: sorted(s.structure for s in ctx.reaction_structures),
+    }
+    default_ids = {MANUFACTURING: component_id, REACTION: reaction_id}
 
     reset_count = st.session_state.get("bc_reset_count", 0)
     bases, frames, keys = {}, {}, {}
@@ -500,7 +708,7 @@ def render_body(ctx: _Context) -> None:
             other_cost_per_unit=final_other,
         )
     }
-    for activity, default_id in ((MANUFACTURING, component_id), (REACTION, reaction_id)):
+    for activity, default_id in default_ids.items():
         default_structure = structures[default_id].structure if default_id else None
         bases[activity] = pipeline_frame(
             tree, ctx.details, activity, preset, material_prices, component_me, component_te,
@@ -510,79 +718,98 @@ def render_body(ctx: _Context) -> None:
         frames[activity] = apply_edits(bases[activity], st.session_state.get(keys[activity]))
         choices.update(choices_from_frame(frames[activity], structure_ids))
 
-    plan = BuildPlan(tree=tree, runs=ctx.runs, choices=choices, material_prices=material_prices)
+    plan = BuildPlan(
+        tree=tree, runs=ctx.runs, choices=choices, material_prices=material_prices, owned=owned
+    )
     estimates = estimate_plan(plan)
-    built_count = 1 + sum(1 for e in estimates.values() if e.runs is not None)
-    status_labels = {
-        "build": t("status_build"), "buy": t("status_buy"), "not_needed": t("status_not_needed")
-    }
-
-    st.subheader(t("pipeline_header"))
+    built_ids = {type_id for type_id, e in estimates.items() if e.runs is not None}
     input_count = len(tree.nodes) - 1
-    if input_count == 0:
-        st.caption(t("pipeline_empty"))
-    else:
-        st.caption(t("pipeline_caption", built=built_count - 1, total=input_count))
-        for activity, names, header in (
-            (MANUFACTURING, manufacturing_names, t("manufacturing_jobs")),
-            (REACTION, reaction_names, t("reaction_jobs")),
-        ):
-            if frames[activity].empty:
+
+    # ---- Job pipeline --------------------------------------------------
+    with st.expander(t("pipeline_header"), icon=":material/account_tree:"):
+        if input_count == 0:
+            st.caption(t("pipeline_empty"))
+        else:
+            st.caption(t("pipeline_help"))
+        for stage, activity in PIPELINE_STAGES:
+            frame = frames[activity]
+            if frame.empty:
                 continue
-            st.markdown(f"**{header}**")
-            # Status and estimates come from the edited frame; the editable
-            # columns are passed unedited, because the editor layers its own
-            # pending edits on top.
-            shown = with_estimates(frames[activity], estimates, status_labels)
+            stage_label = t(f"stage_{stage}")
+            st.markdown(
+                t(
+                    "pipeline_stage",
+                    stage=stage_label,
+                    built=len(built_ids & set(frame.index)),
+                    total=len(frame),
+                )
+            )
+            # The quantity comes from the edited frame; the editable columns
+            # are passed unedited, because the editor layers its own pending
+            # edits on top.
+            shown = with_estimates(frame, estimates)
             shown[list(EDITABLE_COLUMNS)] = bases[activity][list(EDITABLE_COLUMNS)]
-            _pipeline_editor(shown, activity, names, keys[activity], lang)
-        if reaction_names and not frames[REACTION].empty:
+            _pipeline_editor(
+                shown, activity, structure_names[activity], keys[activity], stage_label, lang
+            )
+        final_structure = structures.get(final_id)
+        st.markdown(
+            t(
+                "pipeline_final",
+                stage=t("stage_final"),
+                item=ctx.item_display_name,
+                runs=ctx.runs,
+                me=ctx.me,
+                te=ctx.te,
+                structure=final_structure.structure if final_structure else "–",
+            )
+        )
+        if not frames[REACTION].empty:
             st.caption(t("reaction_structures_note"))
+        if input_count and st.button(
+            t("reset_overrides"), help=t("reset_overrides_help"), icon=":material/restart_alt:",
+            key="bc_reset",
+        ):
+            st.session_state.bc_reset_count = reset_count + 1
+            st.rerun(scope="fragment")
 
     group_ids = {t_id: info.get("groupID") for t_id, info in ctx.details.items()}
     group_ids[tree.root_id] = ctx.item_group_id
     if root_activity == REACTION:
         reaction_ids = reaction_ids | {s.structure_id for s in ctx.final_structures}
     invalid = validate_plan(plan, estimates, structures, reaction_ids, group_ids, cost_service)
-    if invalid:
-        names = ", ".join(
-            ctx.details.get(type_id, {}).get("typeName") or str(type_id) for type_id in invalid
-        )
-        st.error(t("invalid_structures", items=names))
 
     signature = plan_signature(plan, estimates)
     stored = st.session_state.get(RESULT_KEY)
     if stored is not None and stored["root_id"] != tree.root_id:
         stored = None
-    stale = stored is not None and stored["signature"] != signature
 
-    actions = st.container(horizontal=True, vertical_alignment="center")
-    calculate = actions.button(
-        t("calculate"),
-        type="primary",
-        disabled=bool(invalid),
-        key="bc_calculate",
-    )
-    if actions.button(t("reset_overrides"), help=t("reset_overrides_help"), key="bc_reset"):
-        st.session_state.bc_reset_count = reset_count + 1
-        st.rerun(scope="fragment")
-    tax_defaults = settings.build_calculator_tax_pct
-    with actions.popover(t("taxes")):
-        sales_tax = st.number_input(
-            t("sales_tax"), 0.0, 100.0, tax_defaults["sales_tax"], step=0.1, key="bc_sales_tax"
+    # ---- Calculate -----------------------------------------------------
+    job_count = 1 + len(built_ids)
+    with actions:
+        if invalid:
+            names = ", ".join(
+                ctx.details.get(type_id, {}).get("typeName") or str(type_id)
+                for type_id in invalid
+            )
+            st.error(t("invalid_structures", items=names))
+        action_row = st.container(horizontal=True, vertical_alignment="center")
+        calculate = action_row.button(
+            t("calculate"),
+            type="primary",
+            icon=":material/calculate:",
+            disabled=bool(invalid),
+            key="bc_calculate",
         )
-        local_broker = st.number_input(
-            t("local_broker_fee", market=ctx.market_name), 0.0, 100.0,
-            tax_defaults["local_broker_fee"], step=0.1, key="bc_local_broker",
+        action_row.caption(
+            t("plan_summary", built=len(built_ids), total=input_count, count=job_count)
+            if input_count
+            else t("plan_summary_no_inputs")
         )
-        jita_broker = st.number_input(
-            t("jita_broker_fee"), 0.0, 100.0, tax_defaults["jita_broker_fee"], step=0.1,
-            key="bc_jita_broker",
-        )
-    actions.caption(t("request_count", count=built_count))
+        progress_slot = st.empty()
 
     if calculate:
-        progress_bar = st.progress(0.0, text=t("progress", current=0, total=built_count))
+        progress_bar = progress_slot.progress(0.0, text=t("progress", current=0, total=job_count))
         result = get_build_calculator_service().calculate(
             plan,
             structures,
@@ -591,27 +818,23 @@ def render_body(ctx: _Context) -> None:
                 text=t("progress", current=current, total=total),
             ),
         )
-        progress_bar.empty()
-        stored = {
-            "root_id": tree.root_id,
-            "signature": signature,
-            "result": result,
-            "local_price": _local_sell_price(ctx.item_type_id),
-            "jita_price": _jita_sell_price(ctx.item_type_id),
-        }
+        progress_slot.empty()
+        stored = {"root_id": tree.root_id, "signature": signature, "result": result}
         st.session_state[RESULT_KEY] = stored
-        stale = False
+    if stored is not None and stored["signature"] != signature:
+        actions.warning(t("results_stale"))
 
-    # ---- 3. Results ----------------------------------------------------
-    if stored is None:
+    # ---- Results -------------------------------------------------------
+    result: Optional[BuildPlanResult] = stored["result"] if stored else None
+    summary = summarize_costs(result, tree, count_owned, include_invention) if result else None
+    local_sale = Sale(ctx.market_name, ctx.local_price, sales_tax, local_broker)
+    jita_sale = Sale("Jita", ctx.jita_price, sales_tax, jita_broker)
+    with header:
+        _render_header(ctx, summary, local_sale, jita_sale)
+    if result is None:
         st.info(t("no_results_yet"))
         return
-    st.subheader(t("results_header"))
-    if stale:
-        st.warning(t("results_stale"))
-    _render_results(
-        ctx, stored, sales_tax + local_broker, sales_tax + jita_broker
-    )
+    _render_results(ctx, result, summary, [local_sale, jita_sale], count_owned)
 
 
 def _local_sell_price(type_id: int) -> Optional[float]:
@@ -632,26 +855,137 @@ def _jita_sell_price(type_id: int) -> Optional[float]:
     return float(price.sell_price) if price.has_sell_price else None
 
 
-def _render_profit(column, label: str, price: Optional[float], cost: float, tax_pct: float,
-                   lang: str) -> None:
+def _isk(value: Optional[float]) -> str:
+    """Compact ISK for the header; a dash when unknown."""
+    return "–" if value is None else millify(value, precision=2)
+
+
+def _render_header(
+    ctx: _Context, summary: Optional[CostSummary], local: Sale, jita: Sale
+) -> None:
+    """The product and its headline numbers: profit, market prices and cost per item."""
+    lang = ctx.language_code
+
     def t(name: str, **kwargs) -> str:
         return translate_text(lang, f"build_calc.{name}", **kwargs)
 
-    if price is None:
-        column.metric(label, "–", help=t("price_unavailable"))
-        return
-    profit, margin = net_profit(price, cost, tax_pct)
-    column.metric(
-        label,
-        f"{millify(price, precision=2)} ISK",
-        delta=t("profit_delta", profit=millify(profit, precision=2), margin=f"{margin:.1%}"),
-        help=t("profit_help", tax=f"{tax_pct:.2f}"),
+    recipe = ctx.tree.nodes[ctx.tree.root_id].recipe
+    units = summary.units if summary else ctx.runs * recipe.units_per_run
+    cost = summary.cost_per_unit if summary else None
+    net_price = local.net_unit_price
+    # Ships have a render; everything else has an icon.
+    image_type = "render?size=256" if ctx.item_category_id == SHIP_CATEGORY_ID else "icon"
+
+    # Five tracks down to a 900px page; narrower pages wrap the cards.
+    grid = st.grid(5, min_column_width=HEADER_MIN_COLUMN_WIDTH, gap="small")
+    with grid.cell(column_span=2):
+        with st.card(
+            translate_text(lang, "build_costs.header", item_name=ctx.item_display_name),
+            elevated=True,
+            border=True,
+        ):
+            img_col, item_col = st.columns([0.3, 0.7])
+            img_col.image(
+                f"https://images.evetech.net/types/{ctx.item_type_id}/{image_type}",
+                alt=ctx.item_display_name,
+            )
+            with item_col:
+                st.header(ctx.item_display_name, divider="green")
+                st.markdown(t("header_job", runs=ctx.runs, me=ctx.me, te=ctx.te))
+                if units != ctx.runs:
+                    st.caption(t("header_units", units=f"{units:,}"))
+
+    with grid.cell():
+        if cost is None or net_price is None:
+            reason = t("header_not_calculated") if cost is None else t("price_unavailable")
+            st.metric(t("header_profit_per_item"), "–", help=reason, border=True)
+            st.metric(t("header_total_profit", units=units), "–", border=True)
+        else:
+            profit = net_price - cost
+            st.metric(
+                t("header_profit_per_item"),
+                _isk(profit),
+                delta=profit / cost if cost else None,
+                format="percent",
+                delta_description=t("header_after_tax", tax=_isk(local.unit_price - net_price)),
+                help=t("header_profit_help", market=local.market, tax=f"{local.tax_pct:.2f}"),
+                border=True,
+            )
+            st.metric(t("header_total_profit", units=units), _isk(profit * units), border=True)
+
+    with grid.cell():
+        with st.card(t("header_market_prices"), height="content"):
+            # The total is the same number again for a single unit.
+            price_line = "header_price_line" if units == 1 else "header_price_line_total"
+            lines = [
+                t(
+                    price_line,
+                    market=sale.market,
+                    price=_isk(sale.unit_price),
+                    total=_isk(None if sale.unit_price is None else sale.unit_price * units),
+                )
+                for sale in (jita, local)
+            ]
+            if local.unit_price is not None and jita.unit_price:
+                delta = local.unit_price / jita.unit_price - 1
+                color = "green" if delta >= 0 else "red"
+                lines.append(t("header_jita_delta", color=color, delta=f"{delta:+.1%}"))
+            st.markdown("  \n".join(lines))
+        st.metric(
+            t("header_net_sell_price"),
+            _isk(net_price),
+            help=t("header_net_sell_price_help", market=local.market, tax=f"{local.tax_pct:.2f}"),
+            border=True,
+        )
+
+    with grid.cell():
+        with st.card(t("header_costs_per_item"), height="content"):
+            if summary is None or not units:
+                st.caption(t("header_not_calculated"))
+            else:
+                parts = [
+                    ("header_cost_materials", summary.materials),
+                    ("header_cost_jobs", summary.job_fees),
+                    ("header_cost_other", summary.other),
+                ]
+                if summary.owned_counted and summary.owned_value:
+                    parts.append(("header_cost_owned", summary.owned_value))
+                if summary.invention_counted and summary.invention:
+                    parts.append(("header_cost_invention", summary.invention))
+                if summary.leftover_value:
+                    parts.append(("header_cost_leftovers", -summary.leftover_value))
+                st.markdown(
+                    "  \n".join(
+                        f"{t(key)}: :orange[{_isk(value / units)}]" for key, value in parts
+                    )
+                )
+        st.metric(
+            t("header_build_cost"), _isk(cost), help=t("header_build_cost_help"), border=True
+        )
+
+
+def _pnl_table(frame: pd.DataFrame, labels: Mapping[str, str]):
+    """Style a P&L frame for ``st.table``: labelled lines, ISK text, subtotals in bold."""
+    def label(key: str) -> str:
+        return f"**{labels[key]}**" if key in PNL_SUBTOTALS else labels[key]
+
+    table = frame.rename(index=label)
+    subtotals = pd.IndexSlice[[label(key) for key in PNL_SUBTOTALS], :]
+    return (
+        table.style.format(format_isk, na_rep="–")
+        .format("{:.1%}", subset=pd.IndexSlice[[label("margin")], :], na_rep="–")
+        .set_properties(subset=subtotals, **{"font-weight": "bold"})
     )
 
 
-def _render_results(ctx: _Context, stored: dict, local_tax: float, jita_tax: float) -> None:
+def _render_results(
+    ctx: _Context,
+    result: BuildPlanResult,
+    summary: Optional[CostSummary],
+    sales: Sequence[Sale],
+    count_owned: bool,
+) -> None:
     lang = ctx.language_code
-    result: BuildPlanResult = stored["result"]
     tree, details = ctx.tree, ctx.details
 
     def t(name: str, **kwargs) -> str:
@@ -660,9 +994,9 @@ def _render_results(ctx: _Context, stored: dict, local_tax: float, jita_tax: flo
     def name_of(type_id: int) -> str:
         return details.get(type_id, {}).get("typeName") or str(type_id)
 
-    bought_ids = sorted({line.type_id for job in result.jobs.values() for line in job.bought})
+    material_ids = sorted({line.type_id for job in result.jobs.values() for line in job.bought})
     names = {type_id: name_of(type_id) for type_id in tree.nodes}
-    missing = [type_id for type_id in bought_ids if type_id not in names]
+    missing = [type_id for type_id in material_ids if type_id not in names]
     if missing:
         try:
             extra = get_sde_repository().get_type_details(missing)
@@ -675,214 +1009,180 @@ def _render_results(ctx: _Context, stored: dict, local_tax: float, jita_tax: flo
     if result.unpriced:
         unpriced = ", ".join(sorted(str(names.get(i, i)) for i in result.unpriced))
         st.error(t("unpriced_materials", items=unpriced))
-
-    total, per_unit = result.total_cost, result.cost_per_unit
-    if total is None:
+    if summary is None:
         st.warning(t("totals_withheld"))
-    else:
-        col_total, col_unit, col_local, col_jita = st.columns(4)
-        col_total.metric(t("total_cost"), f"{millify(total, precision=2)} ISK")
-        duration = critical_path_seconds(result, tree)
-        col_unit.metric(
-            t("cost_per_unit"),
-            f"{millify(per_unit, precision=2)} ISK",
-            help=t("cost_per_unit_help", units=result.units),
-        )
-        if duration is not None:
-            col_unit.caption(t("build_time", time=format_duration(duration)))
-        _render_profit(
-            col_local, t("sell_at", market=ctx.market_name), stored["local_price"], per_unit,
-            local_tax, lang,
-        )
-        _render_profit(
-            col_jita, t("sell_at", market="Jita"), stored["jita_price"], per_unit, jita_tax, lang
-        )
-    if result.invention_cost_per_unit:
-        st.caption(
-            t("invention_hint", cost=millify(result.invention_cost_per_unit, precision=2))
-        )
 
-    jobs = jobs_frame(result, tree, details)
+    jobs = jobs_frame(result, tree, details, unit_costs(result, tree, count_owned))
     if jobs.empty:
         return
     stage_labels = {stage: t(f"stage_{stage}") for stage in STAGE_ORDER}
     money = {"format": "compact"}
 
-    st.markdown(f"**{t('stage_table_header')}**")
-    stages = stage_frame(jobs)
-    stages["stage"] = stages["stage"].map(stage_labels)
-    st.dataframe(
-        stages,
-        hide_index=True,
-        column_config={
-            "stage": st.column_config.TextColumn(t("column_stage")),
-            "jobs": st.column_config.NumberColumn(t("column_jobs"), width="small"),
-            "materials_cost": st.column_config.NumberColumn(
-                t("column_materials_cost"), help=t("column_materials_cost_help"), **money
-            ),
-            "job_cost": st.column_config.NumberColumn(
-                t("column_job_cost"), help=t("column_job_cost_help"), **money
-            ),
-            "other_cost": st.column_config.NumberColumn(t("column_other_total"), **money),
-            "own_cost": st.column_config.NumberColumn(t("column_subtotal"), **money),
-            "share": st.column_config.ProgressColumn(
-                t("column_share"), format="percent", min_value=0, max_value=1
-            ),
-        },
-    )
-
-    st.markdown(f"**{t('jobs_table_header')}**")
-    jobs["stage"] = jobs["stage"].map(stage_labels)
-    st.dataframe(
-        jobs,
-        hide_index=True,
-        column_order=[
-            "item", "stage", "structure", "runs", "units", "leftover", "own_cost", "unit_cost",
-            "market_price", "vs_buy",
-        ],
-        column_config={
-            "item": st.column_config.TextColumn(t("column_item"), pinned=True),
-            "stage": st.column_config.TextColumn(t("column_stage")),
-            "structure": st.column_config.TextColumn(t("column_structure")),
-            "runs": st.column_config.NumberColumn(t("column_runs"), format="localized"),
-            "units": st.column_config.NumberColumn(t("column_units"), format="localized"),
-            "leftover": st.column_config.NumberColumn(
-                t("column_leftover"), help=t("column_leftover_help"), format="localized"
-            ),
-            "own_cost": st.column_config.NumberColumn(
-                t("column_own_cost"), help=t("column_own_cost_help"), **money
-            ),
-            "unit_cost": st.column_config.NumberColumn(
-                t("column_unit_cost"), help=t("column_unit_cost_help"), format="localized"
-            ),
-            "market_price": st.column_config.NumberColumn(
-                t("column_market_price"), help=t("column_market_price_help"), format="localized"
-            ),
-            "vs_buy": st.column_config.NumberColumn(
-                t("column_vs_buy"), help=t("column_vs_buy_help"), format="percent"
-            ),
-        },
-    )
-    leftover_value = sum(
-        job.leftover * job.loaded_cost / job.units
-        for job in result.jobs.values()
-        if job.loaded_cost is not None and job.leftover > 0
-    )
-    if leftover_value:
-        st.caption(t("leftover_note", value=millify(leftover_value, precision=2)))
-
-    shopping = shopping_frame(result, names)
-    if shopping.empty:
-        return
-    st.markdown(f"**{t('shopping_header')}**")
-    source_labels = {
-        source_id: price_source_label(name, lang) for name, source_id in PRICE_SOURCE_MAP.items()
-    }
-    shopping["price_source"] = shopping["price_source"].map(source_labels)
-    col_table, col_export = st.columns([3, 2])
-    col_table.dataframe(
-        shopping,
-        hide_index=True,
-        column_order=["type_name", "quantity", "unit_price", "price_source", "cost", "volume"],
-        column_config={
-            "type_name": st.column_config.TextColumn(t("column_material")),
-            "quantity": st.column_config.NumberColumn(t("column_quantity"), format="localized"),
-            "unit_price": st.column_config.NumberColumn(t("column_unit_price"), format="localized"),
-            "price_source": st.column_config.TextColumn(t("column_price_source")),
-            "cost": st.column_config.NumberColumn(t("column_cost"), **money),
-            "volume": st.column_config.NumberColumn(t("column_volume"), format="compact"),
-        },
-    )
-    with col_export:
-        st.caption(
-            t(
-                "shopping_caption",
-                count=shopping["type_name"].nunique(),
-                volume=f"{shopping['volume'].sum():,.0f}",
-            )
-        )
-        st.code(build_multibuy(shopping), language=None, height=250)
-        st.download_button(
-            translate_text(lang, "doctrine_report.download_csv"),
-            data=shopping.to_csv(index=False),
-            file_name=f"build_calculator_{ctx.item_name.replace(' ', '_')}.csv",
-            mime="text/csv",
-            on_click="ignore",
-            key="bc_download",
-        )
-
-# TODO replace dummy data with actual values
-def render_build_job_header(item: BuildItem, runs: str, me: str, te: str, language_code: str):
-    # determine header image (render for ships, icon for everything else)
-    if item.category_id == 6:
-        image_type = "render?size=256"
-    else:
-        image_type="icon"
-    item_image_url = f"https://images.evetech.net/types/{item.type_id}/{image_type}"
-    
-    # this is dummy data that should be replaced with live data
-    header_grid = st.grid(6, gap="xxsmall")
-    buildqty=4
-    price_4h = 163400000
-    price_jita = 162900000
-    pdelta = price_4h-price_jita
-    jitadelta=(pdelta/price_jita)*100
-    matcosts = 122300000
-    jobcosts = 6710000
-    othcosts = 2151000
-    buildcosts=matcosts+jobcosts+othcosts
-    tax=price_4h*.0437
-    netprice=price_4h-tax
-    netprofit=netprice-buildcosts
-
-    with header_grid.cell(column_span=2): 
-        with st.card(
-        label=translate_text(
-            language_code, 
-            key="build_costs.header",
-            item_name=item.display_name),
-        elevated=True,
-        border=True,
+    # ---- Profit and loss, cost by stage --------------------------------
+    stage_slot = st
+    if summary is not None:
+        col_pnl, stage_slot = st.columns(2)
+        with col_pnl.card(
+            t("pnl_header"),
+            icon=":material/receipt_long:",
+            caption=t("pnl_caption", units=f"{summary.units:,}", item=ctx.item_display_name),
+            help=t("pnl_help"),
         ):
-            img_col, item_col = st.columns([0.3,0.7])
-            with img_col:
-                st.image(item_image_url)
-            with item_col:
-                st.header(item.display_name,divider="green")
-                st.markdown(
-                    f'''
-                        **Runs:** :orange[{runs}] |  **ME:** :blue[{me}]  **TE:** :blue[{te}]
-                '''
+            pnl = pnl_frame(summary, sales)
+            labels = {key: t(f"pnl_{key}") for key in pnl.index}
+            if summary.owned_value and not summary.owned_counted:
+                labels["owned"] = t("pnl_owned_excluded", value=format_isk(summary.owned_value))
+            if summary.invention and not summary.invention_counted:
+                labels["invention"] = t(
+                    "pnl_invention_excluded", value=format_isk(summary.invention)
+                )
+            st.table(
+                _pnl_table(pnl, labels),
+                border="horizontal",
+                alt=t("pnl_alt", item=ctx.item_display_name),
+            )
+    duration = critical_path_seconds(result, tree)
+    with stage_slot.card(
+        t("stage_table_header"),
+        icon=":material/stacked_bar_chart:",
+        caption=None if duration is None else t("build_time", time=format_duration(duration)),
+        height="content",
+    ):
+        stages = stage_frame(jobs)
+        stages["stage"] = stages["stage"].map(stage_labels)
+        stage_columns = ["stage", "jobs", "materials_cost", "job_cost", "own_cost", "share"]
+        if stages["other_cost"].any():
+            stage_columns.insert(4, "other_cost")
+        st.dataframe(
+            stages,
+            hide_index=True,
+            alt=t("stage_alt"),
+            column_order=stage_columns,
+            column_config={
+                "stage": st.column_config.TextColumn(t("column_stage")),
+                "jobs": st.column_config.NumberColumn(t("column_jobs"), width=60),
+                "materials_cost": st.column_config.NumberColumn(
+                    t("column_materials_cost"), help=t("column_materials_cost_help"), **money
+                ),
+                "job_cost": st.column_config.NumberColumn(
+                    t("column_job_cost"), help=t("column_job_cost_help"), **money
+                ),
+                "other_cost": st.column_config.NumberColumn(t("column_other_total"), **money),
+                "own_cost": st.column_config.NumberColumn(
+                    t("column_subtotal"), help=t("column_subtotal_help"), **money
+                ),
+                "share": st.column_config.NumberColumn(t("column_share"), format="percent"),
+            },
+        )
+
+    # ---- Detail tables -------------------------------------------------
+    shopping = shopping_frame(result, names)
+    owned_used = owned_frame(result, names)
+    tab_labels = [t("shopping_header"), t("jobs_table_header")]
+    if not owned_used.empty:
+        tab_labels.append(t("owned_table_header"))
+    tabs = st.tabs(tab_labels)
+
+    with tabs[0]:
+        if shopping.empty:
+            st.caption(t("shopping_empty"))
+        else:
+            source_labels = {
+                source_id: price_source_label(name, lang)
+                for name, source_id in PRICE_SOURCE_MAP.items()
+            }
+            shopping["price_source"] = shopping["price_source"].map(source_labels)
+            col_table, col_export = st.columns([3, 2])
+            col_table.dataframe(
+                shopping,
+                hide_index=True,
+                alt=t("shopping_alt"),
+                column_order=["type_name", "quantity", "unit_price", "price_source", "cost",
+                              "volume"],
+                column_config={
+                    "type_name": st.column_config.TextColumn(t("column_material")),
+                    "quantity": st.column_config.NumberColumn(
+                        t("column_quantity"), format="localized"
+                    ),
+                    "unit_price": st.column_config.NumberColumn(
+                        t("column_unit_price"), format="localized"
+                    ),
+                    "price_source": st.column_config.TextColumn(t("column_price_source")),
+                    "cost": st.column_config.NumberColumn(t("column_cost"), **money),
+                    "volume": st.column_config.NumberColumn(t("column_volume"), format="compact"),
+                },
+            )
+            with col_export:
+                st.caption(
+                    t(
+                        "shopping_caption",
+                        count=shopping["type_name"].nunique(),
+                        volume=f"{shopping['volume'].sum():,.0f}",
+                    )
+                )
+                st.code(build_multibuy(shopping), language=None, height=250)
+                st.download_button(
+                    translate_text(lang, "doctrine_report.download_csv"),
+                    data=shopping.to_csv(index=False),
+                    file_name=f"build_calculator_{ctx.item_name.replace(' ', '_')}.csv",
+                    mime="text/csv",
+                    on_click="ignore",
+                    key="bc_download",
                 )
 
-    with header_grid.cell():
-        st.metric(label="Net Profit per Item", value=millify(netprofit,1),delta=netprofit/buildcosts, delta_description=f"after {millify(tax,1)} tax", format='percent',border=True, height='stretch')
-        st.metric(label=f"Total Profit ({buildqty} items)", value=millify(netprofit*buildqty,1),  border=True)
+    with tabs[1]:
+        jobs["stage"] = jobs["stage"].map(stage_labels)
+        st.dataframe(
+            jobs,
+            hide_index=True,
+            alt=t("jobs_alt"),
+            column_order=[
+                "item", "stage", "runs", "units", "leftover", "own_cost", "unit_cost",
+                "market_price", "vs_buy",
+            ],
+            column_config={
+                "item": st.column_config.TextColumn(t("column_item"), pinned=True),
+                "stage": st.column_config.TextColumn(t("column_stage")),
+                "runs": st.column_config.NumberColumn(t("column_runs"), format="localized"),
+                "units": st.column_config.NumberColumn(t("column_units"), format="localized"),
+                "leftover": st.column_config.NumberColumn(
+                    t("column_leftover"), help=t("column_leftover_help"), format="localized"
+                ),
+                "own_cost": st.column_config.NumberColumn(
+                    t("column_own_cost"), help=t("column_own_cost_help"), **money
+                ),
+                "unit_cost": st.column_config.NumberColumn(
+                    t("column_unit_cost"), help=t("column_unit_cost_help"), format="localized"
+                ),
+                "market_price": st.column_config.NumberColumn(
+                    t("column_market_price"), help=t("column_market_price_help"),
+                    format="localized",
+                ),
+                "vs_buy": st.column_config.NumberColumn(
+                    t("column_vs_buy"), help=t("column_vs_buy_help"), format="percent"
+                ),
+            },
+        )
 
-    with header_grid.cell():
-        if jitadelta >= 0:
-            jdcolor="green-badge"
-        else:
-            jdcolor="red-badge"
+    if not owned_used.empty:
+        with tabs[2]:
+            st.caption(t("owned_table_caption" if count_owned else "owned_table_caption_excluded"))
+            st.dataframe(
+                owned_used,
+                hide_index=True,
+                alt=t("owned_alt"),
+                column_order=["type_name", "quantity", "value"],
+                column_config={
+                    "type_name": st.column_config.TextColumn(t("column_material")),
+                    "quantity": st.column_config.NumberColumn(
+                        t("column_owned_used"), format="localized"
+                    ),
+                    "value": st.column_config.NumberColumn(
+                        t("column_owned_value"), help=t("column_owned_value_help"), **money
+                    ),
+                },
+            )
 
-        with st.card(
-                label = "Market Prices"):
-            st.markdown(
-                f'''Jita: **{millify(price_jita,precision=1)}** :small[({millify(price_jita*buildqty,1)} tot.)]  
-                        4-HWWF: **{millify(price_4h,1)}** :small[({millify(price_4h*buildqty,1)} tot.)]  
-                        :small[Jita Delta: :{jdcolor}[{millify(jitadelta,1)}%]]
-                        ''')
-        st.metric(label="Sell Price (after tax)", value=millify(netprice,1), border=True)
-
-    with header_grid.cell(row_span=1):
-        with st.card(
-            label = "Costs per item"):
-            st.markdown(f'''
-                materials: :orange[{millify(matcosts, precision=1)}]  
-                job costs: :orange[{millify(jobcosts, precision=1)}]  
-                other: :orange[{millify(othcosts, precision=1)}]
-                ''')
-        st.metric(label="Build Costs", value=millify(131315000, precision=1), border=True)
 
 # =============================================================================
 # Main Page
@@ -945,8 +1245,6 @@ def main():
         include_closed=include_closed, in_systems=in_systems
     )
 
-    render_build_job_header(item, runs, me, te, language_code)
-
     if location.jumps is not None:
         st.sidebar.caption(
             translate_text(
@@ -968,7 +1266,9 @@ def main():
             market_name=market.short_name,
             item_type_id=item.type_id,
             item_name=item.name,
+            item_display_name=item.display_name,
             item_group_id=item.group_id,
+            item_category_id=item.category_id,
             runs=runs,
             me=me,
             te=te,
@@ -977,6 +1277,8 @@ def main():
             final_structures=final_structures,
             component_structures=component_structures,
             reaction_structures=reaction_structures,
+            local_price=_local_sell_price(item.type_id),
+            jita_price=_jita_sell_price(item.type_id),
         )
     )
     render_legal_notice()

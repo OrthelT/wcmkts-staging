@@ -610,3 +610,36 @@ def test_stock_status_labels_available_in_all_languages():
         for key in keys:
             assert key in translations
             assert translate_text(language, key) != key
+
+
+# =============================================================================
+# PricerService.parse_items: parse and resolve without pricing
+# =============================================================================
+
+
+def test_parse_items_resolves_names_without_a_price_lookup():
+    service = _build_service(doctrine_repo=None)
+
+    parsed = service.parse_items("Tritanium\t10\nPyerite\t25")
+
+    assert [(item.type_id, item.quantity) for item in parsed.items] == [(34, 10), (35, 25)]
+    assert parsed.errors == []
+    service._price_service.get_jita_prices.assert_not_called()
+    service._market_repo.get_local_prices.assert_not_called()
+
+
+def test_parse_items_reports_a_name_that_does_not_resolve():
+    service = _build_service(doctrine_repo=None)
+
+    parsed = service.parse_items("Tritanium\t10\nNot An Item\t5")
+
+    assert [item.type_id for item in parsed.items] == [34]
+    assert parsed.errors == ["Item not found: Not An Item"]
+
+
+def test_parse_items_reports_empty_input():
+    service = _build_service(doctrine_repo=None)
+
+    parsed = service.parse_items("   ")
+
+    assert parsed.items == [] and parsed.errors == ["Empty input"]

@@ -114,6 +114,29 @@ class ParsedItem:
 
 
 # =============================================================================
+# ParsedInput - Parsed and resolved input before pricing
+# =============================================================================
+
+@dataclass
+class ParsedInput:
+    """
+    Pasted text after parsing and SDE resolution, before any price lookup.
+
+    Attributes:
+        items: Items that resolved to an EVE type
+        errors: One message per line that could not be parsed or resolved
+        input_format: Detected format (EFT or multibuy)
+        ship_name: Ship name (EFT only)
+        fit_name: Fit name (EFT only)
+    """
+    items: list[ParsedItem] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    input_format: InputFormat = InputFormat.UNKNOWN
+    ship_name: Optional[str] = None
+    fit_name: Optional[str] = None
+
+
+# =============================================================================
 # LocalPriceData - Aggregated local market data
 # =============================================================================
 

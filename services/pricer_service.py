@@ -22,6 +22,7 @@ from domain.pricer import (
     FitAvailabilitySummary,
     InputFormat,
     ItemAvailability,
+    ParsedInput,
     ParsedItem,
     PricedItem,
     PricerResult,
@@ -386,33 +387,10 @@ class PricerService:
         Returns:
             PricerResult with priced items and metadata
         """
-        if not text or not text.strip():
-            return PricerResult(
-                parse_errors=["Empty input"],
-                input_type=InputFormat.UNKNOWN
-            )
-
-        # Step 1: Parse input
-        raw_items, input_format, ship_name, fit_name, parse_errors = parse_input(text)
-
-        if not raw_items:
-            return PricerResult(
-                parse_errors=parse_errors or ["No items found in input"],
-                input_type=input_format,
-                ship_name=ship_name,
-                fit_name=fit_name,
-            )
-
-        # Step 2: Resolve items in SDE
-        parsed_items = self._resolve_items(raw_items)
-
-        # Separate resolved and unresolved
-        resolved = [item for item in parsed_items if item.is_resolved]
-        unresolved = [item for item in parsed_items if not item.is_resolved]
-
-        # Add unresolved items to errors
-        for item in unresolved:
-            parse_errors.append(f"Item not found: {item.type_name}")
+        # Steps 1-2: Parse input and resolve items in SDE
+        parsed = self.parse_items(text)
+        resolved, parse_errors = parsed.items, parsed.errors
+        input_format, ship_name, fit_name = parsed.input_format, parsed.ship_name, parsed.fit_name
 
         if not resolved:
             return PricerResult(
@@ -497,6 +475,36 @@ class PricerService:
             fit_name=fit_name,
             failed_jita_type_ids=tuple(failed_jita_type_ids),
             targets_unavailable=target_quantities is None,
+        )
+
+    def parse_items(self, text: str) -> ParsedInput:
+        """Parse an EFT fitting or multibuy list and resolve its items in the SDE.
+
+        No price lookup. Lines that cannot be parsed or resolved are reported
+        in ``errors`` and left out of ``items``.
+        """
+        if not text or not text.strip():
+            return ParsedInput(errors=["Empty input"])
+
+        raw_items, input_format, ship_name, fit_name, errors = parse_input(text)
+        if not raw_items:
+            return ParsedInput(
+                errors=errors or ["No items found in input"],
+                input_format=input_format,
+                ship_name=ship_name,
+                fit_name=fit_name,
+            )
+
+        parsed_items = self._resolve_items(raw_items)
+        for item in parsed_items:
+            if not item.is_resolved:
+                errors.append(f"Item not found: {item.type_name}")
+        return ParsedInput(
+            items=[item for item in parsed_items if item.is_resolved],
+            errors=errors,
+            input_format=input_format,
+            ship_name=ship_name,
+            fit_name=fit_name,
         )
 
     def _resolve_items(self, raw_items: list[RawParsedItem]) -> list[ParsedItem]:

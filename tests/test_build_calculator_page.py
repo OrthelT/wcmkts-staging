@@ -11,12 +11,14 @@ from domain.build_plan import (
     REACTION,
     BuildPlan,
     BuildPlanResult,
+    CostSummary,
     JobChoice,
     JobResult,
     MaterialLine,
     Recipe,
     build_tree,
     estimate_plan,
+    unit_costs,
 )
 
 # SHIP <- 2 x PART, 4 x FUEL, 100 x ORE     PART <- 10 x GOO
@@ -29,7 +31,6 @@ DETAILS = {
     GOO: {"typeName": "Goo", "groupName": "Composite", "groupID": 429},
     FUEL: {"typeName": "Fuel", "groupName": "Fuel Block", "groupID": 1136},
 }
-LABELS = {"build": "build", "buy": "buy", "not_needed": "not needed"}
 
 
 def _tree():
@@ -47,11 +48,13 @@ def _frame(activity, preset="reactions"):
     return page.pipeline_frame(_tree(), DETAILS, activity, preset, JITA_SELL, 10, 20, structure)
 
 
-def _plan(manufacturing, reaction, runs=1):
+def _plan(manufacturing, reaction, runs=1, owned=None):
     choices = {SHIP: JobChoice(build=True, structure_id=100)}
     choices.update(page.choices_from_frame(manufacturing, {"Forge": 100, "Annex": 101}))
     choices.update(page.choices_from_frame(reaction, {"Reactor": 200}))
-    return BuildPlan(tree=_tree(), runs=runs, choices=choices, material_prices=JITA_SELL)
+    return BuildPlan(
+        tree=_tree(), runs=runs, choices=choices, material_prices=JITA_SELL, owned=owned or {}
+    )
 
 
 class TestDefaultBuilds:
@@ -155,22 +158,32 @@ class TestChoicesFromFrame:
 
 
 class TestWithEstimates:
-    def test_status_and_estimates(self):
+    def test_quantity_needed_for_built_and_bought_inputs(self):
         manufacturing = _frame(MANUFACTURING, "components")
         reaction = _frame(REACTION, "components")
         estimates = estimate_plan(_plan(manufacturing, reaction))
-        shown = page.with_estimates(manufacturing, estimates, LABELS)
-        assert shown.loc[PART, ["status", "est_units", "est_runs"]].tolist() == ["build", 2, 2]
-        assert shown.loc[FUEL, "status"] == "buy"
-        assert shown.loc[FUEL, "est_units"] == 4 and pd.isna(shown.loc[FUEL, "est_runs"])
+        shown = page.with_estimates(manufacturing, estimates)
+        assert shown.loc[PART, "est_units"] == 2
+        assert shown.loc[FUEL, "est_units"] == 4
 
-    def test_an_input_below_a_bought_job_is_not_needed(self):
+    def test_an_input_below_a_bought_job_has_no_quantity(self):
         manufacturing = _frame(MANUFACTURING, "none")
         reaction = _frame(REACTION, "all")
         estimates = estimate_plan(_plan(manufacturing, reaction))
-        shown = page.with_estimates(reaction, estimates, LABELS)
-        assert shown.loc[GOO, "status"] == "not needed"
+        shown = page.with_estimates(reaction, estimates)
         assert pd.isna(shown.loc[GOO, "est_units"])
+
+
+class TestOwnedQuantities:
+    def test_sums_a_type_pasted_twice_and_skips_unresolved_lines(self):
+        items = [
+            SimpleNamespace(type_id=ORE, quantity=100),
+            SimpleNamespace(type_id=FUEL, quantity=4),
+            SimpleNamespace(type_id=ORE, quantity=50),
+            SimpleNamespace(type_id=None, quantity=9),
+            SimpleNamespace(type_id=GOO, quantity=0),
+        ]
+        assert page.owned_quantities(items) == {ORE: 150, FUEL: 4}
 
 
 class TestPlanSignature:
@@ -190,6 +203,12 @@ class TestPlanSignature:
         base = self._signature(manufacturing, reaction)
         edited = page.apply_edits(reaction, {"edited_rows": {0: {"other": 5.0}}})
         assert self._signature(manufacturing, edited) == base
+
+    def test_changes_with_owned_stock(self):
+        manufacturing, reaction = _frame(MANUFACTURING), _frame(REACTION)
+        plan = _plan(manufacturing, reaction, owned={ORE: 10})
+        owned = page.plan_signature(plan, estimate_plan(plan))
+        assert owned != self._signature(manufacturing, reaction)
 
 
 class TestValidatePlan:
@@ -225,7 +244,7 @@ class TestValidatePlan:
         assert self._invalid(plan, self._structures(100)) == []
 
 
-def _job(type_id, activity, *, runs, units, needed, job_cost, bought=(), loaded=None,
+def _job(type_id, activity, *, runs, units, needed, job_cost, bought=(), built=None,
          market=None):
     return JobResult(
         type_id=type_id,
@@ -239,56 +258,62 @@ def _job(type_id, activity, *, runs, units, needed, job_cost, bought=(), loaded=
         other_cost=0.0,
         time_seconds=60.0,
         bought=list(bought),
-        built_inputs={},
-        loaded_cost=loaded,
+        built_inputs=dict(built or {}),
         market_unit_price=market,
     )
 
 
 def _result():
+    """SHIP 230 + PART 4 + GOO 206 = 440 spent; 180 of 200 GOO are left over."""
     return BuildPlanResult(
         root_id=SHIP,
         jobs={
             SHIP: _job(
-                SHIP, MANUFACTURING, runs=1, units=1, needed=1, job_cost=10.0, loaded=1000.0,
+                SHIP, MANUFACTURING, runs=1, units=1, needed=1, job_cost=10.0,
+                built={PART: 2},
                 bought=[
                     MaterialLine(ORE, 100, 2.0, JITA_SELL, 10.0),
                     MaterialLine(FUEL, 4, 5.0, JITA_BUY, 20.0),
                 ],
             ),
             PART: _job(PART, MANUFACTURING, runs=2, units=2, needed=2, job_cost=4.0,
-                       loaded=400.0, market=150.0),
+                       built={GOO: 20}, market=150.0),
             GOO: _job(
-                GOO, REACTION, runs=1, units=200, needed=20, job_cost=6.0, loaded=380.0,
+                GOO, REACTION, runs=1, units=200, needed=20, job_cost=6.0,
                 bought=[MaterialLine(ORE, 100, 2.0, JITA_SELL, 10.0)],
             ),
         },
     )
 
 
+def _jobs_frame(result):
+    return page.jobs_frame(result, _tree(), DETAILS, unit_costs(result, _tree()))
+
+
 class TestResultTables:
     def test_jobs_are_listed_deepest_first(self):
-        jobs = page.jobs_frame(_result(), _tree(), DETAILS)
+        jobs = _jobs_frame(_result())
         assert jobs["type_id"].tolist() == [GOO, PART, SHIP]
-        assert jobs["stage"].tolist() == ["composite_reactions", "components", "final"]
+        assert jobs["stage"].tolist() == ["reactions", "components", "final"]
 
     def test_build_cost_is_compared_with_the_market_price(self):
-        jobs = page.jobs_frame(_result(), _tree(), DETAILS).set_index("type_id")
-        assert jobs.loc[PART, "unit_cost"] == 200.0
-        assert jobs.loc[PART, "vs_buy"] == pytest.approx(200 / 150 - 1)
+        jobs = _jobs_frame(_result()).set_index("type_id")
+        # PART: 4 ISK job cost plus 20 of 200 GOO (206 ISK a run), over 2 units.
+        assert jobs.loc[PART, "unit_cost"] == pytest.approx((4 + 20.6) / 2)
+        assert jobs.loc[PART, "vs_buy"] == pytest.approx(12.3 / 150 - 1)
         assert pd.isna(jobs.loc[GOO, "vs_buy"])
 
-    def test_stage_subtotals_sum_to_the_plan_total(self):
-        result = _result()
-        stages = page.stage_frame(page.jobs_frame(result, _tree(), DETAILS))
-        assert stages["own_cost"].sum() == pytest.approx(result.total_cost)
+    def test_stage_subtotals_sum_to_what_was_spent(self):
+        stages = page.stage_frame(_jobs_frame(_result()))
+        assert stages["stage"].tolist() == ["reactions", "components", "final"]
+        assert stages["own_cost"].tolist() == [206.0, 4.0, 230.0]
         assert stages["share"].sum() == pytest.approx(1.0)
 
     def test_a_stage_with_an_unpriced_material_has_no_subtotal(self):
         result = _result()
         result.jobs[GOO].bought[0] = MaterialLine(ORE, 100, None, JITA_SELL, 10.0)
-        stages = page.stage_frame(page.jobs_frame(result, _tree(), DETAILS)).set_index("stage")
-        assert pd.isna(stages.loc["composite_reactions", "own_cost"])
+        stages = page.stage_frame(_jobs_frame(result)).set_index("stage")
+        assert pd.isna(stages.loc["reactions", "own_cost"])
         assert stages["share"].isna().all()
 
     def test_shopping_list_sums_a_material_and_sorts_by_cost(self):
@@ -297,11 +322,114 @@ class TestResultTables:
         assert shopping["quantity"].tolist() == [200, 4]
         assert shopping["cost"].tolist() == [400.0, 20.0]
 
+    def test_shopping_list_leaves_out_what_owned_stock_covers(self):
+        result = _result()
+        result.jobs[SHIP].bought = [
+            MaterialLine(ORE, 70, 2.0, JITA_SELL, 7.0, owned_quantity=30),
+            MaterialLine(FUEL, 0, 5.0, JITA_BUY, 0.0, owned_quantity=4),
+        ]
+        shopping = page.shopping_frame(result, {ORE: "Ore", FUEL: "Fuel"})
+        assert shopping["type_name"].tolist() == ["Ore"]
+        assert shopping["quantity"].tolist() == [170]
+
+    def test_owned_materials_used_are_listed_with_their_value(self):
+        result = _result()
+        result.jobs[SHIP].bought = [
+            MaterialLine(ORE, 70, 2.0, JITA_SELL, 7.0, owned_quantity=30),
+            MaterialLine(FUEL, 0, 5.0, JITA_BUY, 0.0, owned_quantity=4),
+        ]
+        result.jobs[GOO].bought = [MaterialLine(ORE, 90, 2.0, JITA_SELL, 9.0, owned_quantity=10)]
+        owned = page.owned_frame(result, {ORE: "Ore", FUEL: "Fuel"}).set_index("type_name")
+        assert owned.index.tolist() == ["Ore", "Fuel"]
+        assert owned.loc["Ore"].tolist() == [ORE, 40, 80.0]
+        assert owned.loc["Fuel", "value"] == 20.0
+
+    def test_no_owned_materials_gives_an_empty_frame(self):
+        assert page.owned_frame(_result(), {}).empty
+
     def test_multibuy_has_one_line_per_item(self):
         shopping = pd.DataFrame(
             {"type_name": ["Ore", "Fuel", "Ore"], "quantity": [200, 4, 50]}
         )
         assert page.build_multibuy(shopping) == "Ore\t250\nFuel\t4"
+
+
+def _summary(**overrides):
+    values = dict(
+        units=4, materials=800.0, job_fees=100.0, other=20.0, owned_value=60.0,
+        owned_counted=True, invention=40.0, invention_counted=True, leftover_value=120.0,
+    )
+    return CostSummary(**(values | overrides))
+
+
+class TestPnlFrame:
+    LOCAL = page.Sale("Local", 500.0, sales_tax_pct=4.0, broker_fee_pct=1.0)
+    JITA = page.Sale("Jita", None, sales_tax_pct=4.0, broker_fee_pct=2.0)
+
+    def test_revenue_less_selling_costs(self):
+        pnl = page.pnl_frame(_summary(), [self.LOCAL])["Local"]
+        assert pnl["revenue"] == 2000.0
+        assert (pnl["sales_tax"], pnl["broker_fee"]) == (-80.0, -20.0)
+        assert pnl["net_revenue"] == pytest.approx(1900.0)
+
+    def test_costs_are_negative_and_leftovers_are_credited(self):
+        pnl = page.pnl_frame(_summary(), [self.LOCAL])["Local"]
+        assert pnl[["materials", "owned", "job_fees", "other", "invention"]].tolist() == [
+            -800.0, -60.0, -100.0, -20.0, -40.0
+        ]
+        assert pnl["outlay"] == -1020.0
+        assert pnl["leftovers"] == 120.0
+        assert pnl["build_cost"] == -900.0
+
+    def test_profit_is_net_revenue_less_build_cost(self):
+        pnl = page.pnl_frame(_summary(), [self.LOCAL])["Local"]
+        assert pnl["profit"] == pytest.approx(1000.0)
+        assert pnl["margin"] == pytest.approx(0.5)
+        assert (pnl["unit_cost"], pnl["unit_profit"]) == (-225.0, pytest.approx(250.0))
+
+    def test_the_lines_add_up(self):
+        pnl = page.pnl_frame(_summary(), [self.LOCAL])["Local"]
+        costs = pnl[["materials", "owned", "job_fees", "other", "invention"]].sum()
+        assert costs == pytest.approx(pnl["outlay"])
+        assert pnl["outlay"] + pnl["leftovers"] == pytest.approx(pnl["build_cost"])
+        assert pnl["net_revenue"] + pnl["build_cost"] == pytest.approx(pnl["profit"])
+
+    def test_uncounted_owned_materials_and_invention_are_zero_lines(self):
+        summary = _summary(owned_counted=False, invention_counted=False)
+        pnl = page.pnl_frame(summary, [self.LOCAL])["Local"]
+        assert pnl["owned"] == 0 and pnl["invention"] == 0
+        assert pnl["outlay"] == -920.0
+
+    def test_no_invention_line_without_an_estimate(self):
+        pnl = page.pnl_frame(_summary(invention=None), [self.LOCAL])
+        assert "invention" not in pnl.index
+        assert "owned" in pnl.index and "leftovers" in pnl.index
+
+    def test_a_market_without_a_price_has_costs_but_no_profit(self):
+        pnl = page.pnl_frame(_summary(), [self.LOCAL, self.JITA])
+        assert pnl.columns.tolist() == ["Local", "Jita"]
+        assert pnl.loc[["revenue", "net_revenue", "profit", "margin"], "Jita"].isna().all()
+        assert pnl.loc["build_cost", "Jita"] == -900.0
+
+
+class TestSale:
+    def test_net_unit_price_deducts_sales_tax_and_broker_fee(self):
+        sale = page.Sale("Local", 200.0, sales_tax_pct=4.0, broker_fee_pct=1.0)
+        assert sale.tax_pct == 5.0
+        assert sale.net_unit_price == pytest.approx(190.0)
+
+    def test_no_price_gives_no_net_price(self):
+        assert page.Sale("Local", None, 4.0, 1.0).net_unit_price is None
+
+
+class TestFormatIsk:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [(1234567.4, "1,234,567"), (-1234.5, "(1,234)"), (0, "0"), (None, "–"),
+         (float("nan"), "–")],
+    )
+    def test_format_isk(self, value, expected):
+        assert page.format_isk(value) == expected
 
 
 class TestProfitAndDuration:

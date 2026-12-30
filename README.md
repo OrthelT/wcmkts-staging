@@ -43,6 +43,8 @@ CONTRIBUTING: Contributors welcome. This project is fully open source under MIT 
   - End-to-end cost of a product through its whole production tree: components, fuel blocks and reactions
   - Per-input choice to build (structure, ME, TE) or buy (ESI Average, Jita Sell, Jita Buy)
   - Cost by stage, build-versus-buy per job, profit after taxes, and a shopping list for EVE Multibuy
+  - Profit and loss statement for the local hub and Jita, with leftover materials deducted from the build cost
+  - Paste the materials you already own to deduct them from what is bought and built
 
 - **Structure Finder** (formerly Build Costs)
   - Real-time build cost calculations across multiple structures

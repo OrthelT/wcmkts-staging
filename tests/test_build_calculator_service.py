@@ -6,7 +6,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from domain.build_plan import MANUFACTURING, REACTION, BuildPlan, JobChoice, Recipe
+from domain.build_plan import (
+    MANUFACTURING,
+    REACTION,
+    BuildPlan,
+    JobChoice,
+    Recipe,
+    summarize_costs,
+    unit_costs,
+)
 from services.build_calculator_service import BuildCalculatorService, parse_duration
 
 # SHIP <- 2 x PART_A, 3 x PART_B, 100 x ORE
@@ -90,14 +98,20 @@ def _service(cost=None):
     return BuildCalculatorService(sde_repo, cost), cost
 
 
-def _plan(service, runs=1, source="SELL", **choices):
+def _plan(service, runs=1, source="SELL", owned=None, **choices):
     tree = service.get_tree(SHIP)
     base = {
         t: JobChoice(build=True, structure_id=20 if n.recipe.activity == REACTION else 10)
         for t, n in tree.nodes.items()
     }
     base.update({globals()[name]: choice for name, choice in choices.items()})
-    return BuildPlan(tree=tree, runs=runs, choices=base, material_prices=source)
+    return BuildPlan(
+        tree=tree, runs=runs, choices=base, material_prices=source, owned=owned or {}
+    )
+
+
+def _lines(job, type_id):
+    return [line for line in job.bought if line.type_id == type_id]
 
 
 class TestParseDuration:
@@ -140,15 +154,20 @@ class TestCalculate:
         assert result.jobs[FUEL].units_needed == 165
         assert result.jobs[FUEL].runs == 5
 
-    def test_total_is_bought_materials_plus_job_costs(self):
+    def test_outlay_is_bought_materials_plus_job_costs(self):
         service, _ = _service()
-        result = service.calculate(_plan(service), STRUCTURES)
+        plan = _plan(service)
+        result = service.calculate(plan, STRUCTURES)
         # 1 ship: PART_A x2, PART_B x3, GOO 50 -> 1 run, FUEL 15 + 5 = 20 -> 1 run.
         ore = 100 + 100 + 50  # ship, one GOO run, one FUEL run
         jobs = 1 + 2 + 3 + 1 + 1  # runs
-        assert result.total_cost == pytest.approx(ore * 2.0 + jobs * 10.0)
-        assert result.jobs[SHIP].loaded_cost == pytest.approx(result.total_cost)
-        assert result.cost_per_unit == pytest.approx(result.total_cost)
+        summary = summarize_costs(result, plan.tree, include_invention=False)
+        assert summary.outlay == pytest.approx(ore * 2.0 + jobs * 10.0)
+        # 150 of 200 GOO and 20 of 40 FUEL are left over.
+        assert summary.leftover_value > 0
+        assert summary.build_cost == pytest.approx(summary.outlay - summary.leftover_value)
+        ship_cost = unit_costs(result, plan.tree)[SHIP]
+        assert summary.cost_per_unit == pytest.approx(ship_cost)
 
     def test_each_job_uses_its_chosen_structure_and_settings(self):
         service, cost = _service()
@@ -190,7 +209,7 @@ class TestCalculate:
         plan = _plan(service, GOO=JobChoice(build=False, price_source="BUY"))
         result = service.calculate(plan, STRUCTURES)
         assert result.unpriced == {GOO}
-        assert result.total_cost is None
+        assert summarize_costs(result, plan.tree) is None
 
     def test_other_cost_is_charged_per_unit_produced(self):
         service, _ = _service()
@@ -207,19 +226,22 @@ class TestCalculate:
         assert result.jobs[GOO].market_unit_price == 30.0
         assert result.jobs[SHIP].market_unit_price is None
 
-    def test_invention_estimate_is_reported_but_not_totalled(self):
+    def test_invention_estimate_is_reported(self):
         service, _ = _service()
-        result = service.calculate(_plan(service), STRUCTURES)
+        plan = _plan(service, runs=2)
+        result = service.calculate(plan, STRUCTURES)
         assert result.invention_cost_per_unit == 123.0
+        assert summarize_costs(result, plan.tree).invention == 246.0
 
     def test_a_failed_job_is_reported_and_withholds_the_total(self):
         service, cost = _service()
         cost.fail = {GOO: "Rig ID 1 not found"}
-        result = service.calculate(_plan(service), STRUCTURES)
+        plan = _plan(service)
+        result = service.calculate(plan, STRUCTURES)
         assert result.errors == {GOO: "Rig ID 1 not found"}
         assert not result.complete
-        assert result.total_cost is None
-        assert result.jobs[SHIP].loaded_cost is None
+        assert summarize_costs(result, plan.tree) is None
+        assert unit_costs(result, plan.tree)[SHIP] is None
 
     def test_a_job_with_no_structure_is_an_error(self):
         service, _ = _service()
@@ -236,9 +258,10 @@ class TestCalculate:
     def test_a_material_without_a_price_withholds_the_total(self):
         service, cost = _service()
         cost.unpriced = {ORE}
-        result = service.calculate(_plan(service), STRUCTURES)
+        plan = _plan(service)
+        result = service.calculate(plan, STRUCTURES)
         assert result.unpriced == {ORE}
-        assert result.total_cost is None
+        assert summarize_costs(result, plan.tree) is None
 
     def test_progress_reports_every_job(self):
         service, _ = _service()
@@ -246,3 +269,84 @@ class TestCalculate:
         service.calculate(_plan(service), STRUCTURES, lambda c, t, m: seen.append((c, t)))
         assert seen[0] == (0, 5)
         assert seen[-1] == (5, 5)
+
+
+class TestOwnedStock:
+    def test_a_raw_material_is_bought_short_by_what_is_owned(self):
+        service, _ = _service()
+        result = service.calculate(_plan(service, owned={ORE: 120}), STRUCTURES)
+        # The ship uses the first 100 units, the GOO run the other 20.
+        (ship_ore,) = _lines(result.jobs[SHIP], ORE)
+        assert (ship_ore.quantity, ship_ore.owned_quantity) == (0, 100)
+        assert ship_ore.cost == 0 and ship_ore.owned_value == 200.0
+        (goo_ore,) = _lines(result.jobs[GOO], ORE)
+        assert (goo_ore.quantity, goo_ore.owned_quantity) == (80, 20)
+        (fuel_ore,) = _lines(result.jobs[FUEL], ORE)
+        assert (fuel_ore.quantity, fuel_ore.owned_quantity) == (50, 0)
+
+    def test_volume_covers_the_bought_quantity_only(self):
+        service, _ = _service()
+        result = service.calculate(_plan(service, owned={ORE: 120}), STRUCTURES)
+        assert _lines(result.jobs[SHIP], ORE)[0].volume == 0
+        assert _lines(result.jobs[GOO], ORE)[0].volume == pytest.approx(0.8)
+
+    def test_a_built_input_is_built_only_for_what_stock_does_not_cover(self):
+        service, _ = _service()
+        result = service.calculate(_plan(service, owned={GOO: 30}), STRUCTURES)
+        # 50 GOO needed, 30 owned: the job supplies 20.
+        assert result.jobs[GOO].units_needed == 20
+        assert result.jobs[PART_A].built_inputs[GOO] == pytest.approx(8)
+        assert result.jobs[PART_B].built_inputs[GOO] == pytest.approx(12)
+        (owned_a,) = _lines(result.jobs[PART_A], GOO)
+        (owned_b,) = _lines(result.jobs[PART_B], GOO)
+        assert owned_a.owned_quantity == pytest.approx(12)
+        assert owned_b.owned_quantity == pytest.approx(18)
+        # Owned stock of a built input is valued at its market price.
+        assert (owned_a.quantity, owned_a.unit_price) == (0, 30.0)
+
+    def test_an_input_covered_by_stock_is_not_built(self):
+        service, cost = _service()
+        result = service.calculate(_plan(service, owned={GOO: 500}), STRUCTURES)
+        assert result.complete
+        assert GOO not in result.jobs
+        assert GOO not in result.jobs[PART_A].built_inputs
+        assert _lines(result.jobs[PART_B], GOO)[0].owned_quantity == 30
+        # FUEL is built for PART_B alone, and no GOO request is made.
+        assert result.jobs[FUEL].units_needed == 15
+        assert len(cost.requests) == 4
+
+    def test_a_bought_input_uses_stock_first(self):
+        service, _ = _service()
+        plan = _plan(service, owned={GOO: 25}, GOO=JobChoice(build=False))
+        result = service.calculate(plan, STRUCTURES)
+        (goo_a,) = _lines(result.jobs[PART_A], GOO)
+        (goo_b,) = _lines(result.jobs[PART_B], GOO)
+        assert (goo_a.quantity, goo_a.owned_quantity) == (0, 20)
+        assert (goo_b.quantity, goo_b.owned_quantity) == (25, 5)
+
+    def test_stock_the_plan_does_not_use_is_ignored(self):
+        service, _ = _service()
+        plan = _plan(service, owned={777: 10, SHIP: 3})
+        result = service.calculate(plan, STRUCTURES)
+        baseline = service.calculate(_plan(service), STRUCTURES)
+        assert summarize_costs(result, plan.tree) == summarize_costs(baseline, plan.tree)
+
+    def test_counting_owned_stock_gives_the_cost_of_buying_everything(self):
+        service, _ = _service()
+        plan = _plan(service, owned={ORE: 120})
+        owned = summarize_costs(service.calculate(plan, STRUCTURES), plan.tree)
+        bought = summarize_costs(service.calculate(_plan(service), STRUCTURES), plan.tree)
+        assert owned.owned_value == 240.0
+        assert owned.materials == pytest.approx(bought.materials - 240.0)
+        assert owned.build_cost == pytest.approx(bought.build_cost)
+
+    def test_build_cost_stays_the_cost_of_the_final_units(self):
+        service, _ = _service()
+        plan = _plan(service, runs=3, owned={ORE: 120, GOO: 30, FUEL: 7})
+        result = service.calculate(plan, STRUCTURES)
+        for count_owned in (True, False):
+            summary = summarize_costs(
+                result, plan.tree, count_owned=count_owned, include_invention=False
+            )
+            ship_cost = unit_costs(result, plan.tree, count_owned)[SHIP]
+            assert ship_cost * result.units == pytest.approx(summary.build_cost)

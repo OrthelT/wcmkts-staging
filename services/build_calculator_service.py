@@ -9,6 +9,10 @@ Jobs are priced one tree level at a time, root first, because a job's exact
 material quantities (after structure and rig bonuses) decide how many runs
 its inputs need. Demand for an input is summed across all of its parents
 before its runs are computed.
+
+Stock the user already owns (``BuildPlan.owned``) is used before anything is
+bought or built: a bought material is bought short by the owned quantity, and
+a built input is built only for the demand its stock does not cover.
 """
 
 import asyncio
@@ -21,7 +25,6 @@ from domain.build_plan import (
     BuildTree,
     JobResult,
     MaterialLine,
-    allocate_loaded_costs,
     build_tree,
     estimate_plan,
     runs_for,
@@ -97,6 +100,14 @@ class BuildCalculatorService:
         result = BuildPlanResult(root_id=tree.root_id)
         needed: dict[int, float] = {}
         market_prices: dict[int, float] = {}
+        stock = dict(plan.owned)  # units not yet used, by type_id
+
+        def take(type_id: int, quantity: float) -> float:
+            """Use up to ``quantity`` units of owned stock; returns the units used."""
+            used = min(stock.get(type_id, 0.0), quantity)
+            if used > 0:
+                stock[type_id] -= used
+            return used
         rig_ids = self._cost.structure_rig_ids()
         total = 1 + sum(1 for e in estimate_plan(plan).values() if e.runs is not None)
         done = 0
@@ -129,7 +140,16 @@ class BuildCalculatorService:
                         runs = plan.runs
                         units_needed = runs * node.recipe.units_per_run
                     else:
-                        units_needed = needed[type_id]
+                        demand = needed[type_id]
+                        from_stock = take(type_id, demand)
+                        if from_stock > 0:
+                            _supply_from_stock(
+                                result, type_id, from_stock / demand,
+                                market_prices.get(type_id), plan.material_prices,
+                            )
+                        units_needed = demand - from_stock
+                        if units_needed <= 0:
+                            continue
                         runs = runs_for(units_needed, node.recipe.units_per_run)
                     structure = structures.get(choice.structure_id)
                     if structure is None:
@@ -184,7 +204,7 @@ class BuildCalculatorService:
                         if response[0] is not None
                     }
                     job = self._parse_job(
-                        plan, node, runs, units_needed, choice, structure, blocks, builds
+                        plan, node, runs, units_needed, choice, structure, blocks, builds, take
                     )
                     result.jobs[node.type_id] = job
                     for input_id, quantity in job.built_inputs.items():
@@ -200,7 +220,6 @@ class BuildCalculatorService:
 
         for type_id, job in result.jobs.items():
             job.market_unit_price = market_prices.get(type_id)
-        allocate_loaded_costs(result, tree)
         logger.info(
             f"Build plan for {tree.root_id}: {len(result.jobs)} jobs priced, "
             f"{len(result.errors)} errors, {len(result.unpriced)} unpriced materials"
@@ -213,9 +232,13 @@ class BuildCalculatorService:
         return (choice.price_source if choice else None) or plan.material_prices
 
     def _parse_job(
-        self, plan, node, runs, units_needed, choice, structure, blocks, builds
+        self, plan, node, runs, units_needed, choice, structure, blocks, builds, take
     ) -> JobResult:
-        """Turn a job's cost blocks (one per price source) into a JobResult."""
+        """Turn a job's cost blocks (one per price source) into a JobResult.
+
+        ``take(type_id, quantity)`` draws on the owned stock for an input that
+        is not built.
+        """
         primary = blocks[plan.material_prices]
         units = int(primary["units"])
         job = JobResult(
@@ -243,16 +266,52 @@ class BuildCalculatorService:
             )
             # A failed request for an extra source leaves the price unknown.
             priced = blocks.get(source, {}).get("materials", {}).get(material_id)
+            owned = take(type_id, quantity)
+            bought = quantity - owned
+            volume = float(material.get("volume") or 0)
             job.bought.append(
                 MaterialLine(
                     type_id=type_id,
-                    quantity=quantity,
+                    quantity=bought,
                     unit_price=_price(priced) if priced else None,
                     price_source=source,
-                    volume=float(material.get("volume") or 0),
+                    volume=volume * bought / quantity if quantity else 0.0,
+                    owned_quantity=owned,
                 )
             )
         return job
+
+
+def _supply_from_stock(
+    result: BuildPlanResult,
+    type_id: int,
+    share: float,
+    unit_price: Optional[float],
+    price_source: str,
+) -> None:
+    """Record that owned stock covers ``share`` of every job's demand for a built input.
+
+    Each consuming job gets an owned line for its part and keeps the rest as
+    a built input, so the quantities left in ``built_inputs`` add up to what
+    the input's own job has to supply.
+    """
+    for job in result.jobs.values():
+        quantity = job.built_inputs.get(type_id)
+        if not quantity:
+            continue
+        if share >= 1:
+            del job.built_inputs[type_id]
+        else:
+            job.built_inputs[type_id] = quantity * (1 - share)
+        job.bought.append(
+            MaterialLine(
+                type_id=type_id,
+                quantity=0.0,
+                unit_price=unit_price,
+                price_source=price_source,
+                owned_quantity=quantity * min(share, 1.0),
+            )
+        )
 
 
 def _price(material: dict) -> Optional[float]:

@@ -3,11 +3,14 @@
 
 ## Unreleased
 - build calculator: new 🧮 Build Calculator page. Pick a product, runs, ME and TE, and it lists every buildable input in the production tree (components, fuel blocks, composite and intermediate reactions). For each input choose Build (with a structure, ME and TE) or Buy at ESI Average, Jita Sell or Jita Buy, and add other costs per unit such as a blueprint copy. A build-depth control sets the starting point: buy all inputs, components, components + reactions, or everything.
-  - Results show total cost, cost per unit, the local and Jita sell price with profit and margin after taxes, cost by stage, every job with its build cost against its buy price, leftover units, and a shopping list with an EVE Multibuy block and CSV.
-  - Whole runs are charged. Leftover units are listed and not credited.
-  - Sales tax and broker fees are set under **Taxes**. Defaults come from `[build_calculator]` in settings.toml, with the default component ME/TE.
+  - The page header shows the product, net profit per item and in total, the local and Jita sell price, costs per item and the build cost. **Calculate** sits directly under the structure and price settings.
+  - Results show a profit and loss statement for the local hub and Jita (revenue, sales tax, broker fee, materials bought, owned materials used, job costs, other costs, invention, leftover materials, build cost, profit and margin), cost by stage (reactions, components, final product), every job with its build cost against its buy price, and a shopping list with an EVE Multibuy block and CSV.
+  - Whole runs are charged, and the cost of leftover units is deducted from the build cost. Each leftover unit is valued at its job's cost per unit, so cost and profit per item cover only the units built. The deduction is the **Leftover materials** line.
+  - **Owned materials**: paste an item list (EVE inventory copy or Multibuy) and those items are used before anything is bought or built. A toggle sets whether their value, at the price they would cost to buy, counts in the build cost. They have their own line in the statement and their own table.
+  - Invention: EVE Ref's invention estimate for Tech II products is included in the build cost. **Include invention cost** under **Advanced options** turns it off.
+  - The job pipeline has one table per stage (Reactions, Components) with fewer columns. **Build or buy** and **Structure** are select lists: double-click a cell to change it.
+  - Sales tax and broker fees are under **Advanced options**. Defaults come from `[build_calculator]` in settings.toml, with the default component ME/TE. Taxes and the two toggles update the results without a new calculation.
   - If a job or a material cannot be priced, the page names it and shows no totals.
-  - Invention is not included. The page shows EVE Ref's invention estimate for Tech II products so it can be added as an other cost.
 - structure finder: Build Costs is renamed 🏗️ Structure Finder. The URL is unchanged.
   - New **Near system** and **Max jumps** filter: show only structures within a number of stargate jumps of a system, with a Jumps column. The default range is `[build_costs] default_max_jumps` (5).
   - New **Other costs per unit** input, added to cost per unit and total cost.
