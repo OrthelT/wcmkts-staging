@@ -5,7 +5,7 @@ made on one page is still set when the user opens the other.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 import pandas as pd
 import streamlit as st
@@ -147,13 +147,41 @@ def render_item_picker(language_code: str, reaction_products: bool = False) -> B
     )
 
 
-def render_run_inputs(language_code: str) -> tuple[int, int, int]:
-    """Render the runs, ME and TE inputs for the selected product."""
+@dataclass(frozen=True)
+class RunLock:
+    """Runs, ME and TE fixed by something other than the sidebar inputs."""
+
+    runs: int
+    me: int
+    te: int
+    message: str  # why the inputs are locked, and the values in use
+    clear_label: str
+    on_clear: Callable[[], None]  # runs as the clear button's callback
+
+
+def render_run_inputs(
+    language_code: str, lock: Optional[RunLock] = None
+) -> tuple[int, int, int]:
+    """Render the runs, ME and TE inputs for the selected product.
+
+    With ``lock`` the inputs are disabled, under the lock's message and a
+    button that clears it, and the locked values are returned. The inputs
+    keep the user's own values, which apply again once the lock is cleared;
+    the message is what shows the values in use.
+    """
+    locked = lock is not None
+    if locked:
+        st.sidebar.info(lock.message, icon=":material/lock:")
+        st.sidebar.button(
+            lock.clear_label, on_click=lock.on_clear, icon=":material/lock_open:",
+            key="build_run_lock_clear",
+        )
     runs = st.sidebar.number_input(
         translate_text(language_code, "build_costs.runs_label"),
         min_value=1,
         max_value=100000,
         value=1,
+        disabled=locked,
         key="build_runs",
         persist_state="session",
     )
@@ -162,6 +190,7 @@ def render_run_inputs(language_code: str) -> tuple[int, int, int]:
         min_value=0,
         max_value=10,
         value=0,
+        disabled=locked,
         key="build_me",
         persist_state="session",
     )
@@ -170,18 +199,47 @@ def render_run_inputs(language_code: str) -> tuple[int, int, int]:
         min_value=0,
         max_value=20,
         value=0,
+        disabled=locked,
         key="build_te",
         persist_state="session",
     )
+    if locked:
+        return lock.runs, lock.me, lock.te
     return runs, me, te
 
 
-def render_location_filter(language_code: str) -> LocationFilter:
+def order_by_jumps(structures: list, jumps: Optional[dict[int, int]]) -> list:
+    """Structures nearest the origin first, then by name. By name alone when the filter is off.
+
+    With the filter on, every structure must be in a system in ``jumps``
+    (the structure reads take ``in_systems`` from the same filter).
+    """
+    if jumps is None:
+        return sorted(structures, key=lambda s: s.structure)
+    return sorted(structures, key=lambda s: (jumps[s.system_id], s.structure))
+
+
+def structure_label(structure, jumps: Optional[dict[int, int]]) -> str:
+    """The structure's name, followed by its distance when the filter is on: ``Name (3j)``."""
+    if jumps is None:
+        return structure.structure
+    return f"{structure.structure} ({jumps[structure.system_id]}j)"
+
+
+def structure_system_ids(
+    names: dict[int, str], with_structures: frozenset[int]
+) -> list[int]:
+    """Systems that hold a structure and are in the jump data, ordered by name."""
+    return sorted((s for s in with_structures if s in names), key=names.get)
+
+
+def render_location_filter(language_code: str, include_closed: bool = False) -> LocationFilter:
     """Render the "near system" and "max jumps" inputs.
 
-    Returns an inactive filter when no system is chosen. When the jump data
-    cannot be read the controls are replaced by a warning, and the filter is
-    inactive rather than guessing.
+    Only systems that hold a structure are offered; ``include_closed`` adds
+    the systems whose structures are all closed. Returns an inactive filter
+    when no system is chosen. When the jump data cannot be read the controls
+    are replaced by a warning, and the filter is inactive rather than guessing.
     """
     try:
         graph = get_sde_repository().get_system_graph()
@@ -190,7 +248,9 @@ def render_location_filter(language_code: str) -> LocationFilter:
         st.sidebar.warning(translate_text(language_code, "build_costs.jump_data_unavailable"))
         return LocationFilter()
 
-    system_ids = sorted(graph.names, key=graph.names.get)
+    system_ids = structure_system_ids(
+        graph.names, get_build_cost_service().get_structure_system_ids(include_closed)
+    )
     origin_id = st.sidebar.selectbox(
         translate_text(language_code, "build_costs.near_system_label"),
         system_ids,

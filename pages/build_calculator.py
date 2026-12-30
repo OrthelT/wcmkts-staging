@@ -8,7 +8,7 @@ needs no new calculation.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Mapping, Optional, Sequence
 
 import pandas as pd
@@ -25,7 +25,9 @@ from domain.build_plan import (
     BuildPlanResult,
     BuildTree,
     CostSummary,
+    Decryptor,
     Estimate,
+    Invention,
     JobChoice,
     critical_path_seconds,
     estimate_plan,
@@ -36,12 +38,15 @@ from domain.build_plan import (
 )
 from logging_config import setup_logging
 from pages.components.build_inputs import (
+    RunLock,
     ensure_industry_index,
     price_source_label,
+    order_by_jumps,
     render_include_closed,
     render_industry_index_timestamp,
     render_item_picker,
     render_location_filter,
+    structure_label,
     render_run_inputs,
 )
 from pages.components.db_refresh import ensure_active_market_fresh
@@ -51,6 +56,7 @@ from services import get_price_service
 from services.build_calculator_service import get_build_calculator_service
 from services.build_cost_service import PRICE_SOURCE_MAP, get_build_cost_service
 from services.pricer_service import get_pricer_service
+from services.type_name_localization import get_localized_name_map
 from settings_service import SettingsService
 from state import get_active_language
 from ui.i18n import translate_text
@@ -65,6 +71,8 @@ EDITABLE_COLUMNS = ("source", "structure", "me", "te", "other")
 FRAGMENT_KEY = "build_calculator_body"
 RESULT_KEY = "build_calc_result"
 OWNED_KEY = "build_calc_owned"
+# The decryptor select sits in the fragment; main() reads it for the sidebar.
+DECRYPTOR_KEY = "bc_decryptor"
 MAX_UNSCROLLED_ROWS = 20
 SCROLLED_TABLE_HEIGHT = 740
 SHIP_CATEGORY_ID = 6
@@ -200,6 +208,7 @@ def plan_signature(plan: BuildPlan, estimates: Mapping[int, Estimate]) -> tuple:
         plan.material_prices,
         tuple((t, plan.choices[t]) for t in reached),
         tuple(sorted(plan.owned.items())),
+        plan.invention,
     )
 
 
@@ -455,30 +464,123 @@ class _Context:
     final_structures: list
     component_structures: list
     reaction_structures: list
+    jumps: Optional[dict[int, int]]  # system_id -> jumps from the chosen system; None when off
+    # Decryptors offered for the product: empty when it is not Tech II, None
+    # when they could not be read.
+    decryptors: Optional[list[Decryptor]]
+    decryptor_id: Optional[int]  # the decryptor runs, me and te above come from
     local_price: Optional[float]  # sell price of the product; None when unavailable
     jita_price: Optional[float]
 
 
-def _structure_select(label: str, structures: list, key: str, preferred: Optional[int] = None):
-    """Selectbox over structures by ID; returns the chosen ID or None when empty."""
-    names = {s.structure_id: s.structure for s in structures}
-    ids = sorted(names, key=names.get)
+def decryptor_label(decryptor: Decryptor, language_code: str) -> str:
+    """A decryptor's name with what it changes on the invented copy."""
+    return translate_text(
+        language_code,
+        "build_calc.decryptor_option",
+        name=decryptor.name,
+        chance=f"{decryptor.probability_multiplier:g}",
+        me=f"{decryptor.me_modifier:+d}",
+        te=f"{decryptor.te_modifier:+d}",
+        runs=f"{decryptor.run_modifier:+d}",
+    )
+
+
+def _decryptors_for(type_id: int, language_code: str) -> Optional[list[Decryptor]]:
+    """Decryptors offered for a product, named in the active language.
+
+    Empty when the product is not Tech II; None when the SDE read fails.
+    """
+    sde_repo = get_sde_repository()
+    try:
+        if type_id not in sde_repo.get_tech2_type_ids():
+            return []
+        decryptors = sde_repo.get_decryptors()
+    except Exception as e:
+        logger.error(f"Decryptor lookup failed for {type_id}: {e}")
+        return None
+    names = get_localized_name_map([d.type_id for d in decryptors], sde_repo, language_code, logger)
+    return [replace(d, name=names.get(d.type_id, d.name)) for d in decryptors]
+
+
+def _clear_decryptor() -> None:
+    st.session_state[DECRYPTOR_KEY] = None
+
+
+def _decryptor_lock(item, decryptor: Decryptor, language_code: str) -> RunLock:
+    """The sidebar lock for an active decryptor. Stops the page when the copy is unknown.
+
+    The invented copy's runs, ME and TE come from the cost API. When that
+    lookup fails the page shows the error and a way to clear the decryptor:
+    it does not go on with the manual values.
+    """
+    clear_label = translate_text(language_code, "build_calc.decryptor_clear")
+    try:
+        invented = get_build_calculator_service().get_invented_blueprint(
+            item.type_id, decryptor.type_id
+        )
+    except LookupError as e:
+        logger.error(f"Invented blueprint lookup failed for {item.type_id}: {e}")
+        st.error(
+            translate_text(
+                language_code,
+                "build_calc.decryptor_lookup_failed",
+                decryptor=decryptor.name,
+                item=item.display_name,
+            )
+        )
+        st.button(
+            clear_label, on_click=_clear_decryptor, icon=":material/lock_open:",
+            key="bc_decryptor_clear_failed",
+        )
+        st.stop()
+    return RunLock(
+        runs=invented.runs,
+        me=invented.me,
+        te=invented.te,
+        message=translate_text(
+            language_code,
+            "build_calc.decryptor_active",
+            decryptor=decryptor.name,
+            runs=invented.runs,
+            me=invented.me,
+            te=invented.te,
+        ),
+        clear_label=clear_label,
+        on_clear=_clear_decryptor,
+    )
+
+
+def _structure_select(
+    label: str,
+    structures: list,
+    key: str,
+    jumps: Optional[dict[int, int]],
+    preferred: Optional[int] = None,
+):
+    """Selectbox over structures by ID; returns the chosen ID or None when empty.
+
+    The options are nearest first when a system is chosen (``jumps``), else by name.
+    """
+    labels = {s.structure_id: structure_label(s, jumps) for s in order_by_jumps(structures, jumps)}
+    ids = list(labels)
     if not ids:
         st.selectbox(label, [], key=key, disabled=True)
         return None
     return st.selectbox(
         label,
         ids,
-        index=ids.index(preferred) if preferred in names else 0,
-        format_func=names.get,
+        index=ids.index(preferred) if preferred in labels else 0,
+        format_func=labels.get,
         key=key,
     )
 
 
 def _pipeline_editor(
-    shown: pd.DataFrame, activity: str, structure_names: list[str], key: str, alt: str,
-    lang: str,
+    shown: pd.DataFrame, activity: str, structure_labels: Mapping[str, str], key: str,
+    alt: str, lang: str,
 ) -> None:
+    """One stage's editor. ``structure_labels`` maps a structure name to its option label."""
     def t(name: str) -> str:
         return translate_text(lang, f"build_calc.{name}")
 
@@ -515,7 +617,10 @@ def _pipeline_editor(
                 help=t("column_source_help"),
             ),
             "structure": st.column_config.SelectboxColumn(
-                t("column_structure"), options=structure_names, help=t("column_structure_help")
+                t("column_structure"),
+                options=list(structure_labels),
+                format_func=lambda name: structure_labels.get(name, name),
+                help=t("column_structure_help"),
             ),
             "me": st.column_config.NumberColumn("ME", min_value=0, max_value=10, step=1),
             "te": st.column_config.NumberColumn("TE", min_value=0, max_value=20, step=1),
@@ -610,15 +715,15 @@ def render_body(ctx: _Context) -> None:
     config_grid = st.grid(2)
     with config_grid.card(t("structures_card"), icon=":material/factory:"):
         final_id = _structure_select(
-            t("final_structure"), ctx.final_structures, "bc_final_structure",
+            t("final_structure"), ctx.final_structures, "bc_final_structure", ctx.jumps,
             settings.default_material_structure_id,
         )
         component_id = _structure_select(
             t("component_structure"), ctx.component_structures, "bc_component_structure",
-            settings.default_material_structure_id,
+            ctx.jumps, settings.default_material_structure_id,
         )
         reaction_id = _structure_select(
-            t("reaction_structure"), ctx.reaction_structures, "bc_reaction_structure"
+            t("reaction_structure"), ctx.reaction_structures, "bc_reaction_structure", ctx.jumps
         )
     with config_grid.card(t("prices_card"), icon=":material/sell:"):
         source_name = st.segmented_control(
@@ -677,10 +782,31 @@ def render_body(ctx: _Context) -> None:
             t("jita_broker_fee"), 0.0, 100.0, tax_defaults["jita_broker_fee"], step=0.1,
             key="bc_jita_broker",
         )
+        invention_level = settings.build_calculator_invention_skill_level
         include_invention = st.toggle(
-            t("include_invention"), value=True, help=t("include_invention_help"),
+            t("include_invention"), value=True,
+            help=t("include_invention_help", level=invention_level),
             key="bc_include_invention",
         )
+        if ctx.decryptors is None:
+            st.warning(t("decryptors_unavailable"))
+        elif ctx.decryptors:
+            decryptor_labels = {
+                d.type_id: decryptor_label(d, lang) for d in ctx.decryptors
+            }
+            selected_decryptor = st.selectbox(
+                t("decryptor_label"),
+                list(decryptor_labels),
+                index=None,
+                format_func=decryptor_labels.get,
+                placeholder=t("decryptor_none"),
+                help=t("decryptor_help"),
+                key=DECRYPTOR_KEY,
+            )
+            # The sidebar, drawn outside this fragment, shows the invented
+            # copy's runs, ME and TE, so the whole page has to run again.
+            if selected_decryptor != ctx.decryptor_id:
+                st.rerun()
 
     with st.expander(t("owned_header"), icon=":material/inventory_2:"):
         owned, count_owned = _owned_input(tree, lang)
@@ -692,11 +818,15 @@ def render_body(ctx: _Context) -> None:
     }
     structure_ids = {s.structure: s.structure_id for s in structures.values()}
     reaction_ids = {s.structure_id for s in ctx.reaction_structures}
-    structure_names = {
-        MANUFACTURING: sorted(
-            s.structure for s in structures.values() if s.structure_id not in reaction_ids
-        ),
-        REACTION: sorted(s.structure for s in ctx.reaction_structures),
+    # Option labels by structure name, in the order the editors list them.
+    structure_labels = {
+        activity: {
+            s.structure: structure_label(s, ctx.jumps) for s in order_by_jumps(found, ctx.jumps)
+        }
+        for activity, found in (
+            (MANUFACTURING, [s for s in structures.values() if s.structure_id not in reaction_ids]),
+            (REACTION, ctx.reaction_structures),
+        )
     }
     default_ids = {MANUFACTURING: component_id, REACTION: reaction_id}
 
@@ -719,7 +849,11 @@ def render_body(ctx: _Context) -> None:
         choices.update(choices_from_frame(frames[activity], structure_ids))
 
     plan = BuildPlan(
-        tree=tree, runs=ctx.runs, choices=choices, material_prices=material_prices, owned=owned
+        tree=tree, runs=ctx.runs, choices=choices, material_prices=material_prices, owned=owned,
+        invention=(
+            Invention(invention_level, ctx.decryptor_id) if root_activity == MANUFACTURING
+            else None
+        ),
     )
     estimates = estimate_plan(plan)
     built_ids = {type_id for type_id, e in estimates.items() if e.runs is not None}
@@ -750,7 +884,7 @@ def render_body(ctx: _Context) -> None:
             shown = with_estimates(frame, estimates)
             shown[list(EDITABLE_COLUMNS)] = bases[activity][list(EDITABLE_COLUMNS)]
             _pipeline_editor(
-                shown, activity, structure_names[activity], keys[activity], stage_label, lang
+                shown, activity, structure_labels[activity], keys[activity], stage_label, lang
             )
         final_structure = structures.get(final_id)
         st.markdown(
@@ -1204,10 +1338,16 @@ def main():
     st.title(translate_text(language_code, "build_calc.title"))
 
     item = render_item_picker(language_code, reaction_products=True)
-    runs, me, te = render_run_inputs(language_code)
+    decryptors = _decryptors_for(item.type_id, language_code)
+    decryptor = {d.type_id: d for d in decryptors or []}.get(
+        st.session_state.get(DECRYPTOR_KEY)
+    )
+    lock = _decryptor_lock(item, decryptor, language_code) if decryptor else None
+    runs, me, te = render_run_inputs(language_code, lock)
     st.sidebar.divider()
-    location = render_location_filter(language_code)
+    # Above the location filter: it decides which systems the filter offers.
     include_closed = render_include_closed(language_code)
+    location = render_location_filter(language_code, include_closed)
     render_industry_index_timestamp(language_code)
 
     try:
@@ -1277,6 +1417,9 @@ def main():
             final_structures=final_structures,
             component_structures=component_structures,
             reaction_structures=reaction_structures,
+            jumps=location.jumps,
+            decryptors=decryptors,
+            decryptor_id=decryptor.type_id if decryptor else None,
             local_price=_local_sell_price(item.type_id),
             jita_price=_jita_sell_price(item.type_id),
         )

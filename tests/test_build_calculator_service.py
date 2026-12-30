@@ -10,6 +10,8 @@ from domain.build_plan import (
     MANUFACTURING,
     REACTION,
     BuildPlan,
+    Invention,
+    InventedBlueprint,
     JobChoice,
     Recipe,
     summarize_costs,
@@ -50,15 +52,22 @@ class FakeCostService:
         self.fail_sources = set()  # (product_id, source)
         self.no_index_for = set()  # structure_id
         self.unpriced = set()  # type_id with no price at any source
+        self.inventions = {}  # product_id -> the invention passed to its cost_url
+        self.invented = {"me": 4, "te": 14, "runs_per_copy": 2}  # the SHIP's invented copy
 
     def structure_rig_ids(self):
         return {10: [7]}
 
     def cost_url(self, product_id, runs, me, te, structure, rig_ids, *, activity,
-                 material_prices):
+                 material_prices, invention=None):
+        self.inventions[product_id] = invention
         if structure.structure_id in self.no_index_for:
             raise ValueError(f"No {activity} cost index found for system {structure.system_id}")
         return (product_id, runs, me, structure.structure_id, activity, material_prices)
+
+    def invention_url(self, product_id, invention):
+        self.inventions[product_id] = invention
+        return (product_id, 1, 0, None, MANUFACTURING, "SELL")
 
     @asynccontextmanager
     async def _client(self):
@@ -87,7 +96,9 @@ class FakeCostService:
         }
         data = {activity: {str(product_id): block}}
         if product_id == SHIP:
-            data["invention"] = {"1001": {"avg_cost_per_unit": 123.0}}
+            data["invention"] = {
+                "1001": {"avg_cost_per_unit": 123.0, **self.invented}
+            }
         return data, None
 
 
@@ -98,7 +109,7 @@ def _service(cost=None):
     return BuildCalculatorService(sde_repo, cost), cost
 
 
-def _plan(service, runs=1, source="SELL", owned=None, **choices):
+def _plan(service, runs=1, source="SELL", owned=None, invention=None, **choices):
     tree = service.get_tree(SHIP)
     base = {
         t: JobChoice(build=True, structure_id=20 if n.recipe.activity == REACTION else 10)
@@ -106,7 +117,8 @@ def _plan(service, runs=1, source="SELL", owned=None, **choices):
     }
     base.update({globals()[name]: choice for name, choice in choices.items()})
     return BuildPlan(
-        tree=tree, runs=runs, choices=base, material_prices=source, owned=owned or {}
+        tree=tree, runs=runs, choices=base, material_prices=source, owned=owned or {},
+        invention=invention,
     )
 
 
@@ -232,6 +244,45 @@ class TestCalculate:
         result = service.calculate(plan, STRUCTURES)
         assert result.invention_cost_per_unit == 123.0
         assert summarize_costs(result, plan.tree).invention == 246.0
+
+    def test_invention_settings_go_with_the_final_job_only(self):
+        service, cost = _service()
+        invention = Invention(4, decryptor_id=34201)
+        service.calculate(_plan(service, invention=invention), STRUCTURES)
+        assert cost.inventions.pop(SHIP) == invention
+        assert cost.inventions and set(cost.inventions.values()) == {None}
+
+
+class TestGetInventedBlueprint:
+    def test_reads_the_copy_from_the_invention_estimate(self):
+        service, cost = _service()
+        assert service.get_invented_blueprint(SHIP, 34201) == InventedBlueprint(4, 14, 2)
+        assert cost.inventions[SHIP].decryptor_id == 34201
+
+    def test_a_successful_lookup_is_not_repeated(self):
+        service, cost = _service()
+        service.get_invented_blueprint(SHIP, 34201)
+        service.get_invented_blueprint(SHIP, 34201)
+        assert len(cost.requests) == 1
+
+    def test_a_failed_request_raises_and_is_retried(self):
+        service, cost = _service()
+        cost.fail[SHIP] = "boom"
+        with pytest.raises(LookupError, match="boom"):
+            service.get_invented_blueprint(SHIP, 34201)
+        cost.fail.clear()
+        assert service.get_invented_blueprint(SHIP, 34201).runs == 2
+
+    def test_a_product_that_is_not_invented_raises(self):
+        service, _ = _service()
+        with pytest.raises(LookupError, match="No invention data"):
+            service.get_invented_blueprint(GOO, 34201)
+
+    def test_an_estimate_without_the_copy_values_raises(self):
+        service, cost = _service()
+        cost.invented = {"me": 4}
+        with pytest.raises(LookupError, match="Unreadable"):
+            service.get_invented_blueprint(SHIP, 34201)
 
     def test_a_failed_job_is_reported_and_withholds_the_total(self):
         service, cost = _service()

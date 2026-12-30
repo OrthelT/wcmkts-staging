@@ -784,7 +784,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.near_system_label": "Near system",
         "build_costs.near_system_placeholder": "Any system",
         "build_costs.near_system_help": (
-            "Show only structures within the chosen number of stargate jumps of this system."
+            "Show only structures within the chosen number of stargate jumps of this system. "
+            "Lists the systems that hold a structure."
         ),
         "build_costs.max_jumps_label": "Max jumps",
         "build_costs.jump_data_unavailable": (
@@ -902,8 +903,31 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         ),
         "build_calc.include_invention": "Include invention cost",
         "build_calc.include_invention_help": (
-            "Adds EVE Ref's invention estimate to the build cost of a Tech II product. "
+            "Adds EVE Ref's invention estimate to the build cost of a Tech II product, with "
+            "every invention skill at level {level} and the decryptor selected below. "
             "Other products have no invention cost."
+        ),
+        "build_calc.decryptor_label": "Decryptor",
+        "build_calc.decryptor_none": "No decryptor",
+        "build_calc.decryptor_help": (
+            "Used when the blueprint copy is invented. It changes the invention cost and "
+            "sets the runs, ME and TE of the final job to those of one invented copy."
+        ),
+        "build_calc.decryptor_option": (
+            "{name} (chance ×{chance}, ME {me}, TE {te}, runs {runs})"
+        ),
+        "build_calc.decryptor_active": (
+            "**{decryptor}** is active. The final job uses one invented blueprint copy: "
+            "**{runs}** runs, ME **{me}**, TE **{te}**. The inputs below are not used."
+        ),
+        "build_calc.decryptor_clear": "Clear decryptor",
+        "build_calc.decryptor_lookup_failed": (
+            "The blueprint copy that {decryptor} gives for {item} could not be read from "
+            "the EVE Ref cost API, so the build is not shown. Try again, or clear the "
+            "decryptor."
+        ),
+        "build_calc.decryptors_unavailable": (
+            "Decryptors could not be loaded, so none can be selected."
         ),
         "build_calc.owned_header": "Owned materials",
         "build_calc.owned_label": "Materials you already have",

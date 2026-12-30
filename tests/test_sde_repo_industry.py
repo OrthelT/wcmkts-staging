@@ -4,9 +4,10 @@ import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 
-from domain.build_plan import MANUFACTURING, REACTION
+from domain.build_plan import MANUFACTURING, REACTION, Decryptor
 from repositories.sde_repo import (
     SystemGraph,
+    _get_decryptors_impl,
     _get_industry_recipes_impl,
     _get_system_graph_impl,
     _get_type_details_impl,
@@ -50,6 +51,26 @@ def sde_reader(tmp_path):
         "(901, 8, 20410, 2)",
         "INSERT INTO invTypeReactions VALUES (904, 0, 4, 200), (904, 1, 16634, 100), "
         "(904, 1, 4051, 5)",
+        "CREATE TABLE dgmTypeAttributes (typeID INTEGER, attributeID INTEGER, "
+        "valueInt INTEGER, valueFloat FLOAT)",
+        # Two decryptors, one unpublished, one missing its run modifier, and a
+        # legacy racial decryptor in another group.
+        "INSERT INTO sdetypes VALUES "
+        "(34206, 'Symmetry Decryptor', 1304, 'Generic Decryptor', 35, 1), "
+        "(34201, 'Accelerant Decryptor', 1304, 'Generic Decryptor', 35, 1), "
+        "(34299, 'Retired Decryptor', 1304, 'Generic Decryptor', 35, 0), "
+        "(34298, 'Broken Decryptor', 1304, 'Generic Decryptor', 35, 1), "
+        "(23178, 'Old Racial Decryptor', 731, 'Decryptors - Gallente', 35, 1)",
+        # The SDE stores a value in either column.
+        "INSERT INTO dgmTypeAttributes VALUES (34201, 1112, 1.2, NULL), (34201, 1113, 2, NULL), "
+        "(34201, 1114, 10, NULL), (34201, 1124, 1, NULL), (34201, 422, 1, NULL), "
+        "(34206, 1112, NULL, 1.0), (34206, 1113, NULL, 1.0), (34206, 1114, NULL, 8.0), "
+        "(34206, 1124, NULL, 2.0), "
+        "(34299, 1112, 1, NULL), (34299, 1113, 1, NULL), (34299, 1114, 1, NULL), "
+        "(34299, 1124, 1, NULL), "
+        "(34298, 1112, 1, NULL), (34298, 1113, 1, NULL), (34298, 1114, 1, NULL), "
+        "(23178, 1112, 1, NULL), (23178, 1113, 1, NULL), (23178, 1114, 1, NULL), "
+        "(23178, 1124, 1, NULL)",
     ]
     with engine.begin() as conn:
         for statement in statements:
@@ -83,6 +104,14 @@ class TestGetTypeDetailsImpl:
         assert df.loc[4, "groupName"] == "Composite"
         assert df.loc[1, "typeName"] == "Ship"
         assert list(df.columns) == ["typeName", "groupID", "groupName", "categoryID"]
+
+
+class TestGetDecryptorsImpl:
+    def test_returns_published_generic_decryptors_with_all_modifiers_by_name(self, sde_reader):
+        assert _get_decryptors_impl(sde_reader) == [
+            Decryptor(34201, "Accelerant Decryptor", 1.2, 2, 10, 1),
+            Decryptor(34206, "Symmetry Decryptor", 1.0, 1, 8, 2),
+        ]
 
 
 class TestSystemGraph:

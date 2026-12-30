@@ -16,10 +16,12 @@ from services.build_cost_service import (
 from pages.components.build_inputs import (
     ensure_industry_index,
     price_source_label,
+    order_by_jumps,
     render_include_closed,
     render_industry_index_timestamp,
     render_item_picker,
     render_location_filter,
+    structure_label,
     render_run_inputs,
 )
 from pages.components.layout import render_legal_notice
@@ -552,13 +554,18 @@ def main():
     alt_url = f"https://images.evetech.net/types/{type_id}/icon"
 
     st.sidebar.divider()
-    location = render_location_filter(language_code)
+    # Above the location filter: it decides which systems the filter offers.
     include_closed = render_include_closed(language_code)
+    location = render_location_filter(language_code, include_closed)
 
     all_structures = service.get_structures(
         group_id, include_closed=include_closed, in_systems=location.in_systems
     )
-    structure_names = sorted([structure.structure for structure in all_structures])
+    # Nearest first when a system is chosen, and the label then carries the distance.
+    structure_labels = {
+        s.structure: structure_label(s, location.jumps)
+        for s in order_by_jumps(all_structures, location.jumps)
+    }
     if location.jumps is not None:
         st.sidebar.caption(
             translate_text(
@@ -572,8 +579,9 @@ def main():
 
     selected_structure = st.sidebar.selectbox(
         translate_text(language_code, "build_costs.structure_compare_label"),
-        structure_names,
+        list(structure_labels),
         index=None,
+        format_func=lambda name: structure_labels.get(name, name),
         placeholder=translate_text(language_code, "build_costs.structure_compare_placeholder"),
         help=translate_text(language_code, "build_costs.structure_compare_help"),
     )

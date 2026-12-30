@@ -188,6 +188,9 @@
     sales_tax_pct = 3.37
     local_broker_fee_pct = 1.0
     jita_broker_fee_pct = 1.5
+    # Level (0-5) assumed for every invention skill when pricing invention:
+    # the encryption methods and the datacore sciences.
+    invention_skill_level = 4
 
 [i18n]
     default_language = "en"

@@ -74,6 +74,39 @@ class JobChoice:
 
 
 @dataclass(frozen=True)
+class Decryptor:
+    """A decryptor and what it changes on the invented blueprint copy."""
+
+    type_id: int
+    name: str
+    probability_multiplier: float
+    me_modifier: int
+    te_modifier: int
+    run_modifier: int
+
+
+@dataclass(frozen=True)
+class Invention:
+    """How the final product's blueprint copy is invented.
+
+    Sent with the final job's cost request; it changes the invention
+    estimate, not the manufacturing job.
+    """
+
+    skill_level: int  # every invention skill is assumed to be at this level
+    decryptor_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class InventedBlueprint:
+    """The blueprint copy one successful invention yields."""
+
+    me: int
+    te: int
+    runs: int
+
+
+@dataclass(frozen=True)
 class BuildPlan:
     """A complete request: the tree, the runs, and a choice for every node."""
 
@@ -84,6 +117,8 @@ class BuildPlan:
     # Units the user already holds, by type_id. They are used before anything
     # is bought or built.
     owned: Mapping[int, float] = field(default_factory=dict)
+    # None prices invention with the cost API's defaults (all skills 5, no decryptor).
+    invention: Optional[Invention] = None
 
 
 @dataclass(frozen=True)

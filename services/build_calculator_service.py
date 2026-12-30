@@ -20,9 +20,12 @@ import re
 from typing import Mapping, Optional
 
 from domain.build_plan import (
+    MANUFACTURING,
     BuildPlan,
     BuildPlanResult,
     BuildTree,
+    Invention,
+    InventedBlueprint,
     JobResult,
     MaterialLine,
     build_tree,
@@ -64,10 +67,45 @@ class BuildCalculatorService:
     def __init__(self, sde_repo, cost_service: BuildCostService):
         self._sde_repo = sde_repo
         self._cost = cost_service
+        # (product_id, decryptor_id) -> the copy invention yields. Successful lookups only.
+        self._invented: dict[tuple[int, Optional[int]], InventedBlueprint] = {}
 
     def get_tree(self, type_id: int) -> Optional[BuildTree]:
         """Production tree for ``type_id``; None when it has no recipe."""
         return build_tree(type_id, self._sde_repo.get_industry_recipes())
+
+    def get_invented_blueprint(
+        self, product_id: int, decryptor_id: Optional[int]
+    ) -> InventedBlueprint:
+        """ME, TE and runs of the blueprint copy invented for ``product_id``.
+
+        Read from the cost API's invention estimate, because the SDE replica
+        holds no invention data. Raises LookupError when the request fails or
+        the product is not invented, so a caller cannot use other values by
+        mistake.
+        """
+        key = (product_id, decryptor_id)
+        if key not in self._invented:
+            self._invented[key] = asyncio.run(self._fetch_invented(product_id, decryptor_id))
+        return self._invented[key]
+
+    async def _fetch_invented(
+        self, product_id: int, decryptor_id: Optional[int]
+    ) -> InventedBlueprint:
+        # The copy does not depend on skills; 5 is the API's own default.
+        url = self._cost.invention_url(product_id, Invention(5, decryptor_id))
+        async with self._cost.http_client() as client:
+            data, error = await self._cost.fetch_cost(client, url, MANUFACTURING, product_id)
+        if data is None:
+            raise LookupError(error or "Cost request failed")
+        for block in (data.get("invention") or {}).values():
+            try:
+                return InventedBlueprint(
+                    me=int(block["me"]), te=int(block["te"]), runs=int(block["runs_per_copy"])
+                )
+            except (KeyError, TypeError, ValueError) as e:
+                raise LookupError(f"Unreadable invention data for {product_id}: {e}") from e
+        raise LookupError(f"No invention data found for {product_id}")
 
     def calculate(
         self,
@@ -170,6 +208,7 @@ class BuildCalculatorService:
                                 rig_ids.get(structure.structure_id, []),
                                 activity=node.recipe.activity,
                                 material_prices=source,
+                                invention=plan.invention if type_id == tree.root_id else None,
                             )
                             for source in sources
                         }

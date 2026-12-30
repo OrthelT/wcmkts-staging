@@ -25,7 +25,7 @@ import streamlit as st
 from sqlalchemy import text
 
 from config import DatabaseConfig
-from domain.build_plan import MANUFACTURING, REACTION, Recipe
+from domain.build_plan import MANUFACTURING, REACTION, Decryptor, Recipe
 from logging_config import setup_logging
 from repositories.base import BaseRepository
 
@@ -33,6 +33,17 @@ logger = setup_logging(__name__, log_file="sde_repo.log")
 
 # SDE industry activity IDs for the two activities the Build Calculator prices.
 _ACTIVITY_BY_ID = {1: MANUFACTURING, 11: REACTION}
+
+# "Generic Decryptor": the eight decryptors in use. The racial decryptor
+# groups (728-735, 979) are legacy items.
+DECRYPTOR_GROUP_ID = 1304
+# dgmTypeAttributes attribute IDs for a decryptor's invention modifiers.
+_DECRYPTOR_ATTRIBUTES = {
+    1112: "probability_multiplier",
+    1113: "me_modifier",
+    1114: "te_modifier",
+    1124: "run_modifier",
+}
 
 # CSV of group IDs that define the "Build Components (Commodity)" category (id 17).
 _COMMODITY_GROUPS_CSV = (
@@ -272,6 +283,48 @@ def _get_buildable_flags_impl(repo: BaseRepository) -> dict[int, bool]:
     )
 
 
+def _get_decryptors_impl(repo: BaseRepository) -> list[Decryptor]:
+    """Fetch the published decryptors (group DECRYPTOR_GROUP_ID) with their modifiers.
+
+    A decryptor missing one of the four modifier attributes is left out: a
+    missing modifier is not assumed to be zero.
+    """
+    query = text(
+        """
+        SELECT t.typeID, t.typeName, a.attributeID,
+               COALESCE(a.valueFloat, a.valueInt) AS value
+        FROM sdetypes t
+        JOIN dgmTypeAttributes a ON a.typeID = t.typeID
+        WHERE t.groupID = :group_id AND t.published = 1 AND a.attributeID IN :attributes
+        """
+    ).bindparams(bindparam("attributes", expanding=True))
+    df = repo.read_df(
+        query,
+        params={"group_id": DECRYPTOR_GROUP_ID, "attributes": list(_DECRYPTOR_ATTRIBUTES)},
+    )
+    decryptors = []
+    for (type_id, name), rows in df.groupby(["typeID", "typeName"]):
+        values = {
+            _DECRYPTOR_ATTRIBUTES[int(attribute)]: value
+            for attribute, value in zip(rows["attributeID"], rows["value"])
+            if pd.notna(value)
+        }
+        if len(values) < len(_DECRYPTOR_ATTRIBUTES):
+            logger.error(f"Decryptor {type_id} is missing a modifier attribute; left out")
+            continue
+        decryptors.append(
+            Decryptor(
+                type_id=int(type_id),
+                name=name,
+                probability_multiplier=float(values["probability_multiplier"]),
+                me_modifier=int(values["me_modifier"]),
+                te_modifier=int(values["te_modifier"]),
+                run_modifier=int(values["run_modifier"]),
+            )
+        )
+    return sorted(decryptors, key=lambda d: d.name)
+
+
 def _get_industry_recipes_impl(repo: BaseRepository) -> dict[int, Recipe]:
     """Fetch every manufacturing and reaction recipe, keyed by product type ID.
 
@@ -457,6 +510,11 @@ def _get_buildable_flags_cached(_cache_key: str) -> dict[int, bool]:
     return _get_buildable_flags_impl(BaseRepository(db, logger))
 
 @st.cache_resource
+def _get_decryptors_cached(_cache_key: str) -> list[Decryptor]:
+    db = _get_sde_db_cached(_cache_key)
+    return _get_decryptors_impl(BaseRepository(db, logger))
+
+@st.cache_resource
 def _get_industry_recipes_cached(_cache_key: str) -> dict[int, Recipe]:
     db = _get_sde_db_cached(_cache_key)
     return _get_industry_recipes_impl(BaseRepository(db, logger))
@@ -583,6 +641,13 @@ class SDERepository(BaseRepository):
         read fails, e.g. against an SDE replica that predates the column.
         """
         return _get_buildable_flags_cached(self._cache_key)
+
+    def get_decryptors(self) -> list[Decryptor]:
+        """Get the decryptors with their invention modifiers, by name (cached).
+
+        Raises when the read fails.
+        """
+        return _get_decryptors_cached(self._cache_key)
 
     def get_industry_recipes(self) -> dict[int, Recipe]:
         """Get every manufacturing and reaction recipe by product type ID (cached).

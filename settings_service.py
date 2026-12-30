@@ -192,6 +192,12 @@ class SettingsService:
         }
 
     @property
+    def build_calculator_invention_skill_level(self) -> int:
+        """Level (0-5) assumed for every invention skill (``[build_calculator]``)."""
+        level = int(self.settings.get("build_calculator", {}).get("invention_skill_level", 4))
+        return min(max(level, 0), 5)
+
+    @property
     def default_language(self) -> str:
         return self.settings.get("i18n", {}).get("default_language", "en")
 

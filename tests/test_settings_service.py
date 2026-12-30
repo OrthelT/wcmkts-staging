@@ -161,6 +161,7 @@ def test_build_calculator_defaults_without_section(monkeypatch):
     service = settings_service.SettingsService()
     assert service.default_max_jumps == 5
     assert service.build_calculator_component_efficiency == (10, 20)
+    assert service.build_calculator_invention_skill_level == 4
     assert service.build_calculator_tax_pct == {
         "sales_tax": 3.37,
         "local_broker_fee": 1.0,
@@ -180,6 +181,7 @@ def test_build_calculator_settings_read_their_sections(monkeypatch):
                 "sales_tax_pct": 4.5,
                 "local_broker_fee_pct": 0.5,
                 "jita_broker_fee_pct": 3,
+                "invention_skill_level": 5,
             },
         },
         raising=False,
@@ -187,8 +189,20 @@ def test_build_calculator_settings_read_their_sections(monkeypatch):
     service = settings_service.SettingsService()
     assert service.default_max_jumps == 8
     assert service.build_calculator_component_efficiency == (8, 16)
+    assert service.build_calculator_invention_skill_level == 5
     assert service.build_calculator_tax_pct == {
         "sales_tax": 4.5,
         "local_broker_fee": 0.5,
         "jita_broker_fee": 3.0,
     }
+
+
+@pytest.mark.parametrize("configured,expected", [(9, 5), (-1, 0), (3, 3)])
+def test_invention_skill_level_is_kept_within_zero_to_five(monkeypatch, configured, expected):
+    monkeypatch.setattr(
+        settings_service,
+        "_cached_settings",
+        {"build_calculator": {"invention_skill_level": configured}},
+        raising=False,
+    )
+    assert settings_service.SettingsService().build_calculator_invention_skill_level == expected

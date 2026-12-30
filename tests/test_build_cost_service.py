@@ -4,7 +4,9 @@ import datetime
 import unittest
 from unittest.mock import MagicMock, patch
 
+from domain.build_plan import Invention
 from services.build_cost_service import (
+    INVENTION_SKILL_PARAMS,
     BuildCostJob,
     BuildCostService,
     CAPITAL_GROUP_IDS,
@@ -263,6 +265,38 @@ class TestCostUrl(unittest.TestCase):
         self.assertIn("&me=10&te=20", url)
 
 
+    def test_no_invention_parameters_by_default(self):
+        service, _ = self._service()
+        url = service.cost_url(12005, 1, 2, 4, self._structure(), [])
+        self.assertNotIn("decryptor_id", url)
+        self.assertNotIn("encryption_methods", url)
+
+    def test_invention_sends_every_skill_at_the_level_and_the_decryptor(self):
+        service, _ = self._service()
+        url = service.cost_url(
+            12005, 1, 2, 4, self._structure(), [], invention=Invention(4, decryptor_id=34201)
+        )
+        self.assertIn("&decryptor_id=34201", url)
+        for skill in INVENTION_SKILL_PARAMS:
+            self.assertIn(f"&{skill}=4", url)
+        # Industry skills are not invention skills and keep the API default.
+        self.assertNotIn("advanced_industry", url)
+
+    def test_invention_without_a_decryptor_sends_the_skills_alone(self):
+        service, _ = self._service()
+        url = service.cost_url(12005, 1, 2, 4, self._structure(), [], invention=Invention(3))
+        self.assertIn("&gallente_encryption_methods=3", url)
+        self.assertNotIn("decryptor_id", url)
+
+    def test_invention_url_needs_no_structure(self):
+        service, repo = self._service()
+        url = service.invention_url(12005, Invention(5, decryptor_id=34201))
+        self.assertIn("product_id=12005&runs=1&", url)
+        self.assertIn("&decryptor_id=34201", url)
+        self.assertNotIn("structure_type_id", url)
+        repo.get_cost_index.assert_not_called()
+
+
 class TestStructureFilters(unittest.TestCase):
     def _structures(self):
         return [
@@ -290,6 +324,13 @@ class TestStructureFilters(unittest.TestCase):
         found = service.get_reaction_structures(include_closed=True, in_systems=frozenset({99}))
         repo.get_reaction_structures.assert_called_once_with(include_closed=True)
         self.assertEqual([s.structure for s in found], ["Far"])
+
+    def test_structure_system_ids_pass_the_closed_flag_through(self):
+        repo = MagicMock()
+        repo.get_structure_system_ids.return_value = [10, 99]
+        found = BuildCostService(repo).get_structure_system_ids(include_closed=True)
+        repo.get_structure_system_ids.assert_called_once_with(include_closed=True)
+        self.assertEqual(found, frozenset({10, 99}))
 
     def test_build_urls_applies_the_job_range(self):
         repo = MagicMock()

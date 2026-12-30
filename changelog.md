@@ -7,12 +7,15 @@
   - Results show a profit and loss statement for the local hub and Jita (revenue, sales tax, broker fee, materials bought, owned materials used, job costs, other costs, invention, leftover materials, build cost, profit and margin), cost by stage (reactions, components, final product), every job with its build cost against its buy price, and a shopping list with an EVE Multibuy block and CSV.
   - Whole runs are charged, and the cost of leftover units is deducted from the build cost. Each leftover unit is valued at its job's cost per unit, so cost and profit per item cover only the units built. The deduction is the **Leftover materials** line.
   - **Owned materials**: paste an item list (EVE inventory copy or Multibuy) and those items are used before anything is bought or built. A toggle sets whether their value, at the price they would cost to buy, counts in the build cost. They have their own line in the statement and their own table.
-  - Invention: EVE Ref's invention estimate for Tech II products is included in the build cost. **Include invention cost** under **Advanced options** turns it off.
+  - Invention: EVE Ref's invention estimate for Tech II products is included in the build cost. **Include invention cost** under **Advanced options** turns it off. Invention is priced with every invention skill at level 4 (`[build_calculator] invention_skill_level` in settings.toml).
+  - **Decryptor** (Advanced options, Tech II products, default none): the invention cost uses the decryptor, and the final job uses the runs, ME and TE of one invented blueprint copy. While a decryptor is active the sidebar Runs, ME and TE inputs are disabled and a message shows the values in use. **Clear decryptor** restores the manual values.
   - The job pipeline has one table per stage (Reactions, Components) with fewer columns. **Build or buy** and **Structure** are select lists: double-click a cell to change it.
   - Sales tax and broker fees are under **Advanced options**. Defaults come from `[build_calculator]` in settings.toml, with the default component ME/TE. Taxes and the two toggles update the results without a new calculation.
   - If a job or a material cannot be priced, the page names it and shows no totals.
 - structure finder: Build Costs is renamed 🏗️ Structure Finder. The URL is unchanged.
   - New **Near system** and **Max jumps** filter: show only structures within a number of stargate jumps of a system, with a Jumps column. The default range is `[build_costs] default_max_jumps` (5).
+  - **Near system** lists only systems that hold a structure. **Show closed structures** adds the systems whose structures are all closed.
+  - With a system chosen, structure lists on Structure Finder and Build Calculator show the nearest structure first, with the number of jumps after each name.
   - New **Other costs per unit** input, added to cost per unit and total cost.
   - Rig bonuses now use each structure's own security class. Previously every structure was priced as null-sec, which overstated the rig bonuses of rigged structures outside null-sec. In the current structure list this changes one structure (Ohkunen): a Vexor built there costs about 0.4% more than before.
   - Item, runs, ME, TE and location selections are shared with Build Calculator.

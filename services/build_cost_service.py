@@ -14,6 +14,7 @@ import httpx
 import pandas as pd
 import requests
 
+from domain.build_plan import Invention
 from logging_config import setup_logging
 
 logger = setup_logging(__name__, log_file="build_cost_service.log")
@@ -50,6 +51,40 @@ ESI_USER_AGENT = (
 # =============================================================================
 # Protocol
 # =============================================================================
+
+# Cost API skill parameters that set the invention chance: the encryption
+# methods and the datacore sciences. A wrong name is rejected with HTTP 400.
+INVENTION_SKILL_PARAMS = (
+    *(
+        f"{faction}_encryption_methods"
+        for faction in (
+            "amarr", "caldari", "gallente", "minmatar", "sleeper", "triglavian", "upwell"
+        )
+    ),
+    *(
+        f"{faction}_starship_engineering"
+        for faction in ("amarr", "caldari", "gallente", "minmatar", "upwell")
+    ),
+    "electromagnetic_physics",
+    "electronic_engineering",
+    "graviton_physics",
+    "high_energy_physics",
+    "hydromagnetic_physics",
+    "laser_physics",
+    "mechanical_engineering",
+    "molecular_engineering",
+    "nanite_engineering",
+    "nuclear_physics",
+    "plasma_physics",
+    "quantum_physics",
+    "rocket_science",
+    "triglavian_quantum_engineering",
+    *(
+        f"{kind}_subsystem_technology"
+        for kind in ("core", "defensive", "offensive", "propulsion")
+    ),
+)
+
 
 class ProgressCallback(Protocol):
     def __call__(self, current: int, total: int, message: str) -> None: ...
@@ -147,6 +182,10 @@ class BuildCostService:
             self._repo.get_reaction_structures(include_closed=include_closed), in_systems
         )
 
+    def get_structure_system_ids(self, include_closed: bool = False) -> frozenset[int]:
+        """Systems that hold a structure of any kind (no service-module filter)."""
+        return frozenset(self._repo.get_structure_system_ids(include_closed=include_closed))
+
     @staticmethod
     def _in_systems(structures: list, in_systems: Optional[frozenset[int]]) -> list:
         if in_systems is None:
@@ -196,14 +235,18 @@ class BuildCostService:
         activity: str = "manufacturing",
         material_prices: str = "ESI_AVG",
         system_cost_bonus: float = 0.0,
+        invention: Optional[Invention] = None,
     ) -> str:
         """Construct an EverRef cost URL for one job in ``structure``.
 
         ``rig_ids`` are the structure's rigs (``get_structure_rig_ids()``).
         ``activity`` is "manufacturing" or "reaction" and selects the cost
         index sent. ``system_id`` lets the API resolve the system's security
-        class, which scales rig bonuses. Raises ValueError when the system
-        has no cost index for the activity.
+        class, which scales rig bonuses, and the invention cost index, which
+        the app does not send. ``invention`` sets the skill level and the
+        decryptor of the response's invention estimate; it does not change
+        the job itself. Raises ValueError when the system has no cost index
+        for the activity.
         """
         system_cost_index = self._repo.get_cost_index(structure.system_id, activity)
         formatted_rigs = "".join(f"&rig_id={rig_id}" for rig_id in rig_ids)
@@ -216,6 +259,31 @@ class BuildCostService:
             f"&{activity}_cost={system_cost_index}"
             f"&facility_tax={structure.tax}"
             f"&material_prices={material_prices}"
+            f"{self.invention_params(invention)}"
+        )
+
+    @staticmethod
+    def invention_params(invention: Optional[Invention]) -> str:
+        """Query-string suffix for an invention estimate; empty when ``invention`` is None.
+
+        Every skill in INVENTION_SKILL_PARAMS is sent at the same level: the
+        API uses the ones the blueprint needs.
+        """
+        if invention is None:
+            return ""
+        params = "".join(f"&{skill}={invention.skill_level}" for skill in INVENTION_SKILL_PARAMS)
+        if invention.decryptor_id is not None:
+            params += f"&decryptor_id={invention.decryptor_id}"
+        return params
+
+    def invention_url(self, product_id: int, invention: Invention) -> str:
+        """A cost URL with no structure, for reading the invented blueprint copy.
+
+        The copy's ME, TE and runs depend on the decryptor alone.
+        """
+        return (
+            f"https://api.everef.net/v1/industry/cost?product_id={product_id}&runs=1"
+            f"{self.invention_params(invention)}"
         )
 
     # -----------------------------------------------------------------

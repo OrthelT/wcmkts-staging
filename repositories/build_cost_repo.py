@@ -166,6 +166,16 @@ def _get_reaction_structures_impl(repo: BaseRepository, include_closed: bool) ->
     return repo.read_df(query, params={"type_ids": list(REFINERY_TYPE_IDS)})
 
 
+def _get_structure_system_ids_impl(repo: BaseRepository, include_closed: bool) -> list[int]:
+    """Fetch the distinct systems that hold a structure of any kind.
+
+    Closed structures (``is_open = 0``) are left out unless ``include_closed``.
+    """
+    where = "" if include_closed else " WHERE is_open = 1"
+    df = repo.read_df(text(f"SELECT DISTINCT system_id FROM structures{where}"))
+    return sorted(int(system_id) for system_id in df["system_id"].dropna())
+
+
 def _write_industry_index_impl(df: pd.DataFrame) -> None:
     """Write industry index DataFrame to the local ESI cache DB.
 
@@ -222,6 +232,11 @@ def _get_reaction_structures_cached(_url: str, include_closed: bool) -> pd.DataF
     return _get_reaction_structures_impl(_build_cost_reader(), include_closed)
 
 
+@st.cache_data(ttl=3600)
+def _get_structure_system_ids_cached(_url: str, include_closed: bool) -> list[int]:
+    return _get_structure_system_ids_impl(_build_cost_reader(), include_closed)
+
+
 # Background refresh: TTL expiry never brings new data, and
 # invalidate_build_cost_caches() clears this after a build_cost sync.
 @st.cache_data(ttl=600, show_spinner="Loading builder cost catalog...", refresh_mode="background")
@@ -239,6 +254,7 @@ def invalidate_build_cost_caches():
     _get_cost_index_cached.clear()
     _get_all_structures_cached.clear()
     _get_reaction_structures_cached.clear()
+    _get_structure_system_ids_cached.clear()
     _get_builder_cost_catalog_cached.clear()
     logger.info("Build cost caches invalidated")
 
@@ -304,6 +320,10 @@ class BuildCostRepository(BaseRepository):
         """
         df = _get_reaction_structures_cached(self._cache_key, include_closed)
         return list(df.itertuples(index=False))
+
+    def get_structure_system_ids(self, include_closed: bool = False) -> list[int]:
+        """Get the systems that hold a structure of any kind, cached TTL=3600s."""
+        return _get_structure_system_ids_cached(self._cache_key, include_closed)
 
     def write_industry_index(self, df: pd.DataFrame) -> None:
         """Write industry index DataFrame to the local ESI cache DB."""

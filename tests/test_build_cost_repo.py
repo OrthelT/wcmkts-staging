@@ -19,6 +19,7 @@ from repositories.build_cost_repo import (
     _get_cost_index_impl,
     _get_all_structures_impl,
     _get_reaction_structures_impl,
+    _get_structure_system_ids_impl,
     _write_industry_index_impl,
 )
 
@@ -34,10 +35,10 @@ class _SqliteReader:
             return pd.read_sql_query(query, conn, params=params)
 
 
-def _structure(sid, name, *, m=0, c=0, s=0, is_open=1, type_id=35827):
+def _structure(sid, name, *, m=0, c=0, s=0, is_open=1, type_id=35827, system_id=1):
     return Structure(
         structure_id=sid, structure=name, structure_type="Sotiyo",
-        structure_type_id=type_id, system_id=1, tax=0.01,
+        structure_type_id=type_id, system_id=system_id, tax=0.01,
         has_manufacturing_plant=m, has_capital_shipyard=c,
         has_supercapital_shipyard=s, is_open=is_open,
     )
@@ -54,8 +55,8 @@ def buildcost_reader(tmp_path):
             _structure(1, "A Manufacturing", m=1),
             _structure(2, "B Capital", m=1, c=1),
             _structure(3, "C Super", c=0, s=1),
-            _structure(4, "D Closed", m=1, is_open=0),
-            _structure(5, "E Tatara", type_id=35836),
+            _structure(4, "D Closed", m=1, is_open=0, system_id=3),
+            _structure(5, "E Tatara", type_id=35836, system_id=2),
             _structure(6, "F Athanor Closed", type_id=35835, is_open=0),
             Rig(type_id=100, type_name="Rig A", icon_id=0),
             Rig(type_id=INVALID_RIG_IDS[0], type_name="Invalid Rig", icon_id=0),
@@ -107,6 +108,16 @@ class TestGetReactionStructuresImpl:
         assert _names(_get_reaction_structures_impl(buildcost_reader, True)) == [
             "E Tatara", "F Athanor Closed"
         ]
+
+
+class TestGetStructureSystemIdsImpl:
+    """Every structure counts, whatever its service modules."""
+
+    def test_returns_each_system_with_an_open_structure_once(self, buildcost_reader):
+        assert _get_structure_system_ids_impl(buildcost_reader, False) == [1, 2]
+
+    def test_include_closed_adds_systems_with_only_closed_structures(self, buildcost_reader):
+        assert _get_structure_system_ids_impl(buildcost_reader, True) == [1, 2, 3]
 
 
 class TestGetStructureRigsImpl:

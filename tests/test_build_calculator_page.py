@@ -12,6 +12,8 @@ from domain.build_plan import (
     BuildPlan,
     BuildPlanResult,
     CostSummary,
+    Decryptor,
+    Invention,
     JobChoice,
     JobResult,
     MaterialLine,
@@ -48,12 +50,13 @@ def _frame(activity, preset="reactions"):
     return page.pipeline_frame(_tree(), DETAILS, activity, preset, JITA_SELL, 10, 20, structure)
 
 
-def _plan(manufacturing, reaction, runs=1, owned=None):
+def _plan(manufacturing, reaction, runs=1, owned=None, invention=None):
     choices = {SHIP: JobChoice(build=True, structure_id=100)}
     choices.update(page.choices_from_frame(manufacturing, {"Forge": 100, "Annex": 101}))
     choices.update(page.choices_from_frame(reaction, {"Reactor": 200}))
     return BuildPlan(
-        tree=_tree(), runs=runs, choices=choices, material_prices=JITA_SELL, owned=owned or {}
+        tree=_tree(), runs=runs, choices=choices, material_prices=JITA_SELL, owned=owned or {},
+        invention=invention,
     )
 
 
@@ -209,6 +212,31 @@ class TestPlanSignature:
         plan = _plan(manufacturing, reaction, owned={ORE: 10})
         owned = page.plan_signature(plan, estimate_plan(plan))
         assert owned != self._signature(manufacturing, reaction)
+
+
+    def test_changes_with_the_decryptor_and_the_invention_skill_level(self):
+        manufacturing, reaction = _frame(MANUFACTURING), _frame(REACTION)
+
+        def signature(invention):
+            plan = _plan(manufacturing, reaction, invention=invention)
+            return page.plan_signature(plan, estimate_plan(plan))
+
+        base = signature(Invention(4))
+        assert signature(Invention(4, decryptor_id=34201)) != base
+        assert signature(Invention(5)) != base
+        assert signature(Invention(4)) == base
+
+
+class TestDecryptorLabel:
+    def test_lists_the_modifiers_with_their_signs(self):
+        decryptor = Decryptor(34203, "Augmentation Decryptor", 0.6, -2, 2, 9)
+        assert page.decryptor_label(decryptor, "en") == (
+            "Augmentation Decryptor (chance ×0.6, ME -2, TE +2, runs +9)"
+        )
+
+    def test_a_modifier_of_zero_is_shown(self):
+        decryptor = Decryptor(34205, "Process Decryptor", 1.1, 3, 6, 0)
+        assert page.decryptor_label(decryptor, "en").endswith("ME +3, TE +6, runs +0)")
 
 
 class TestValidatePlan:
