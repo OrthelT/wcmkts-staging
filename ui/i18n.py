@@ -23,6 +23,10 @@ LANGUAGE_OPTIONS: Final[dict[str, str]] = {
 
 TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
     "en": {
+        "pricer.stock.status": "Stock Status",
+        "pricer.stock.critical": "Critically low",
+        "pricer.stock.understocked": "Understocked",
+        "pricer.stock.healthy": "Healthy",
         "app.page_title": "WinterCo Markets",
         "app.language_label": "Language",
         "nav.section.market_stats": "Market Stats",
@@ -30,11 +34,13 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.section.data": "Data",
         "nav.page.market_stats": "📈Market Stats",
         "nav.page.low_stock": "⚠️Low Stock",
+        "nav.page.hit_list": "🎯Hit List",
         "nav.page.import_helper": "📦Import Helper",
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Doctrine Status",
         "nav.page.doctrine_report": "📝Doctrine Report",
-        "nav.page.build_costs": "🏗️Build Costs",
+        "nav.page.build_costs": "🏗️Structure Finder",
+        "nav.page.build_calculator": "🧮Build Calculator",
         "nav.page.pricer": "🏷️Pricer",
         "nav.page.downloads": "📥Downloads",
         "nav.page.market_dashboard": "📊 Dashboard",
@@ -53,7 +59,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.column_ship_hulls": "Ship Hulls",
         "dashboard.column_fits_available": "Fits Avail",
         "dashboard.column_status": "Status",
-        "dashboard.hint_click_market_stats": "Select a row to view market details",
         "dashboard.column_target_pct": "% Fits Target",
         "dashboard.column_qty_needed": "Need",
         "dashboard.column_fits": "Fits",
@@ -62,9 +67,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.filter_low_stock": "Low Stock",
         "dashboard.filter_all": "All",
         "dashboard.filter_showing": "Showing:",
+        "dashboard.shortcut_key": "Row buttons: {market_icon} opens {market_stats} | {doctrine_icon} opens {doctrine_status}",
         "doctrine_status.module_filter_banner": "Showing fits that use **{module_name}** ({fit_count} fits)",
-        "dashboard.row_open_in": "When row selected, open in",
-        "dashboard.row_open_hint": "☑️ Select a row to open it in **{destination}**",
         "nav.back_to_dashboard": "← Dashboard",
         "doctrine_status.ship_filter_banner": "Showing **{ship_name}** ({fit_count} fits)",
         "doctrine_status.show_all_fits": "✕ Show all fits",
@@ -329,6 +333,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "doctrine_status.filter_doctrine": "Doctrine",
         "doctrine_status.filter_stock_status": "Stock Status",
         "doctrine_status.filter_ship_group": "Ship Group",
+        "doctrine_status.filter_module": "Module or Charge",
         "doctrine_status.no_filtered_fits": "No fits found with the selected filters.",
         "doctrine_status.ship_group_help": "Ship doctrine group.",
         "doctrine_status.image_not_available": "Image not available",
@@ -523,6 +528,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "Show average daily volume and days of stock.",
         "pricer.highlight_doctrine_items": "Highlight Doctrine Items",
         "pricer.highlight_doctrine_items_help": "Highlight items used in doctrine fits.",
+        "pricer.show_targets": "Show Doctrine Targets",
+        "pricer.show_targets_help": "Show each item's doctrine target and local stock as a percent of that target.",
+        "pricer.column_target": "Target",
+        "pricer.column_target_help": "Doctrine target for this item: MAX(quantity per fit × fit target) across the fits that use it. Blank if no doctrine fit on this market uses the item.",
+        "pricer.column_pct_of_target": "% of Target",
+        "pricer.column_pct_of_target_help": "Local stock as a percent of the doctrine target.",
+        "pricer.filter.label": "Filters",
+        "pricer.filter.below_target": "Below target",
+        "pricer.filter.above_jita": "Above {pct}% of Jita price",
+        "pricer.filter.no_matches": "No items match the selected filters.",
+        "pricer.targets_unavailable": "Doctrine targets could not be loaded. The target columns and the Below target filter are hidden.",
         "pricer.issues": "Issues",
         "pricer.unpriced_items": "⚠️ {count} items could not be priced",
         # Janice-style appraisal card layout
@@ -578,7 +594,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Pricing failed. Check input formatting and try again; "
             "details are in the application log."
         ),
-        "build_costs.title": "Build Cost Tool",
+        "build_costs.title": "Structure Finder",
         "build_costs.category_label": "Select a category",
         "build_costs.category_placeholder": "Ship",
         "build_costs.category_help": "Select a category to filter the groups and items by.",
@@ -596,6 +612,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.price_source_esi_average": "ESI Average",
         "build_costs.price_source_jita_sell": "Jita Sell",
         "build_costs.price_source_jita_buy": "Jita Buy",
+        "build_costs.show_closed_structures_label": "Show closed structures",
+        "build_costs.show_closed_structures_help": "Show structures not open to the public.",
+        "build_costs.recalculate_for_structure": "Recalculate to see costs for {structure}.",
         "build_costs.structure_compare_label": "Structures",
         "build_costs.structure_compare_placeholder": "All Structures",
         "build_costs.structure_compare_help": (
@@ -659,7 +678,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "in the top-right corner of the table above."
         ),
         "build_costs.selected_structure": "Selected structure",
-        "build_costs.empty_subheader": "WC Markets Build Cost Tool",
+        "build_costs.empty_subheader": "WC Markets Structure Finder",
         "build_costs.empty_description": (
             "Find a build cost for an item by selecting a category, group, and item in the "
             "sidebar. The build cost is calculated for all structures in the database and "
@@ -760,8 +779,455 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_cached_me": "Cached ME",
         "build_costs.column_cached_runs": "Cached Runs",
         "build_costs.column_fetched_at": "Fetched At",
+        # Structure Finder additions and Build Calculator: English only. Other
+        # languages fall back to these strings.
+        "build_costs.near_system_label": "Near system",
+        "build_costs.near_system_placeholder": "Any system",
+        "build_costs.near_system_help": (
+            "Show only structures within the chosen number of stargate jumps of this system. "
+            "Lists the systems that hold a structure."
+        ),
+        "build_costs.max_jumps_label": "Max jumps",
+        "build_costs.jump_data_unavailable": (
+            "Jump data could not be loaded, so structures cannot be filtered by distance."
+        ),
+        "build_costs.structures_in_range": (
+            "{count} structures within {jumps} jumps of {system}."
+        ),
+        "build_costs.other_cost_label": "Other costs per unit",
+        "build_costs.other_cost_help": (
+            "Extra cost for each unit, such as buying the blueprint copy. Added to the cost "
+            "per unit and total cost of every structure."
+        ),
+        "build_costs.other_cost_part": " | **Other costs:** {other} ISK",
+        "build_costs.column_jumps": "Jumps",
+        "build_costs.column_jumps_help": "Stargate jumps from the selected system.",
+        "build_costs.column_other_cost": "Other Cost/Unit",
+        "build_costs.column_other_cost_help": (
+            "The other costs per unit set in the sidebar. Included in cost per unit and total "
+            "cost."
+        ),
+        "build_calc.title": "Build Calculator",
+        "build_calc.recipes_unavailable": (
+            "Blueprint data could not be read. Try again after the next database sync."
+        ),
+        "build_calc.no_recipe": "{item} has no manufacturing blueprint or reaction formula.",
+        "build_calc.no_final_structure": (
+            "No structure in range can build this item. Widen the location filter or show "
+            "closed structures."
+        ),
+        "build_calc.header_job": (
+            "**Runs:** :orange[{runs}] | **ME:** :blue[{me}]  **TE:** :blue[{te}]"
+        ),
+        "build_calc.header_units": "{units} units built",
+        "build_calc.header_not_calculated": "Select Calculate to price the build.",
+        "build_calc.header_profit_per_item": "Net profit per item",
+        "build_calc.header_total_profit": "Total profit ({units} built)",
+        "build_calc.header_after_tax": "after {tax} tax",
+        "build_calc.header_profit_help": (
+            "{market} sell price less {tax}% selling costs (sales tax plus broker fee) and "
+            "the build cost per item. The percentage is profit as a share of the build cost."
+        ),
+        "build_calc.header_market_prices": "Market prices",
+        "build_calc.header_price_line": "{market}: **{price}**",
+        "build_calc.header_price_line_total": "{market}: **{price}** :small[({total} tot.)]",
+        "build_calc.header_jita_delta": ":small[Jita delta: :{color}-badge[{delta}]]",
+        "build_calc.header_net_sell_price": "Sell price (after tax)",
+        "build_calc.header_net_sell_price_help": (
+            "{market} sell price less {tax}% sales tax and broker fee."
+        ),
+        "build_calc.header_costs_per_item": "Costs per item",
+        "build_calc.header_cost_materials": "materials",
+        "build_calc.header_cost_jobs": "job costs",
+        "build_calc.header_cost_other": "other",
+        "build_calc.header_cost_owned": "owned materials",
+        "build_calc.header_cost_invention": "invention",
+        "build_calc.header_cost_leftovers": "leftovers",
+        "build_calc.header_build_cost": "Build cost",
+        "build_calc.header_build_cost_help": (
+            "Per item, after leftover materials are credited."
+        ),
+        "build_calc.price_unavailable": "No sell price is available.",
+        "build_calc.structures_card": "Structures",
+        "build_calc.final_structure": "Final product structure",
+        "build_calc.component_structure": "Component structure",
+        "build_calc.reaction_structure": "Reaction structure",
+        "build_calc.prices_card": "Prices and build depth",
+        "build_calc.material_prices_help": (
+            "Price of every material you buy. A row in the job pipeline that is set to buy "
+            "uses its own price source."
+        ),
+        "build_calc.depth_label": "Build depth",
+        "build_calc.depth_none": "Buy all inputs",
+        "build_calc.depth_components": "Components",
+        "build_calc.depth_reactions": "Components + reactions",
+        "build_calc.depth_all": "Everything",
+        "build_calc.depth_help": (
+            "Which inputs are built by default. Components builds manufactured inputs and "
+            "buys fuel blocks and reaction products. Components + reactions also runs the "
+            "reactions. Everything also builds fuel blocks. Each row in the job pipeline "
+            "can be changed separately."
+        ),
+        "build_calc.calculate": "Calculate",
+        "build_calc.plan_summary": (
+            "{built} of {total} buildable inputs are built · {count} jobs to price with "
+            "the EVE Ref cost API."
+        ),
+        "build_calc.plan_summary_no_inputs": (
+            "No buildable inputs · 1 job to price with the EVE Ref cost API."
+        ),
+        "build_calc.progress": "Pricing jobs: {current} of {total}",
+        "build_calc.invalid_structures": (
+            "No structure that can run the job is selected for: {items}. Choose a structure "
+            "in the job pipeline or change the structures above."
+        ),
+        "build_calc.results_stale": (
+            "The settings changed after these results were calculated. Select Calculate "
+            "to update them."
+        ),
+        "build_calc.no_results_yet": "Select Calculate to price the build.",
+        "build_calc.advanced_options": "Advanced options",
+        "build_calc.component_me": "Component ME",
+        "build_calc.component_te": "Component TE",
+        "build_calc.final_other_cost": "Other costs per unit",
+        "build_calc.final_other_cost_help": (
+            "Extra cost for each unit of the final product, such as the blueprint copy. "
+            "Added to the build cost."
+        ),
+        "build_calc.sales_tax": "Sales tax %",
+        "build_calc.local_broker_fee": "{market} broker fee %",
+        "build_calc.jita_broker_fee": "Jita broker fee %",
+        "build_calc.taxes_help": (
+            "Selling costs, in percent of the sell price. Changing them updates the profit "
+            "figures without a new calculation."
+        ),
+        "build_calc.include_invention": "Include invention cost",
+        "build_calc.include_invention_help": (
+            "Adds EVE Ref's invention estimate to the build cost of a Tech II product, with "
+            "every invention skill at level {level} and the decryptor selected below. "
+            "Other products have no invention cost."
+        ),
+        "build_calc.decryptor_label": "Decryptor",
+        "build_calc.decryptor_none": "No decryptor",
+        "build_calc.decryptor_help": (
+            "Used when the blueprint copy is invented. It changes the invention cost and "
+            "sets the runs, ME and TE of the final job to those of one invented copy."
+        ),
+        "build_calc.decryptor_option": (
+            "{name} (chance ×{chance}, ME {me}, TE {te}, runs {runs})"
+        ),
+        "build_calc.decryptor_active": (
+            "**{decryptor}** is active. The final job uses one invented blueprint copy: "
+            "**{runs}** runs, ME **{me}**, TE **{te}**. The inputs below are not used."
+        ),
+        "build_calc.decryptor_clear": "Clear decryptor",
+        "build_calc.decryptor_lookup_failed": (
+            "The blueprint copy that {decryptor} gives for {item} could not be read from "
+            "the EVE Ref cost API, so the build is not shown. Try again, or clear the "
+            "decryptor."
+        ),
+        "build_calc.decryptors_unavailable": (
+            "Decryptors could not be loaded, so none can be selected."
+        ),
+        "build_calc.owned_header": "Owned materials",
+        "build_calc.owned_label": "Materials you already have",
+        "build_calc.owned_placeholder": "Tritanium 1000000\nFernite Carbide 5000",
+        "build_calc.owned_help": (
+            "One item per line: name, then quantity, separated by a tab or spaces. A copy "
+            "from the EVE inventory or a Multibuy list works. Owned materials are used "
+            "before anything is bought or built."
+        ),
+        "build_calc.owned_count_value": "Count owned materials in the build cost",
+        "build_calc.owned_count_value_help": (
+            "On: owned materials are charged at the price they would cost to buy. Off: "
+            "owned materials are free, and only what you still buy is charged. Changing "
+            "this needs no new calculation."
+        ),
+        "build_calc.owned_empty": "Nothing pasted. Every input is bought or built.",
+        "build_calc.owned_unreadable": "The pasted list could not be read. Nothing is deducted.",
+        "build_calc.owned_summary": "{used} of {count} pasted items are used by this build.",
+        "build_calc.owned_unused": "Not used by this build: {items}.",
+        "build_calc.owned_errors": "Some lines were not read",
+        "build_calc.pipeline_header": "Job pipeline",
+        "build_calc.pipeline_help": (
+            "Each row is an input that can be built. **Build or buy** is a select list: "
+            "double-click the cell to build the item, or to buy it at ESI average, Jita "
+            "sell or Jita buy. **Structure**, **ME**, **TE** and **Other/unit** are edited "
+            "the same way. An empty quantity means nothing in the plan uses that input."
+        ),
+        "build_calc.pipeline_empty": "This item has no buildable inputs. Every material is bought.",
+        "build_calc.pipeline_stage": "**{stage}** · {built} of {total} built",
+        "build_calc.pipeline_final": (
+            "**{stage}** · {item}, {runs} runs, ME {me}, TE {te}, in {structure}. Runs, ME "
+            "and TE are set in the sidebar."
+        ),
+        "build_calc.reaction_structures_note": (
+            "Reaction structures are every Athanor and Tatara in the structure list. The list "
+            "does not record whether a reactor is fitted, so check the one you choose."
+        ),
+        "build_calc.source_build": "Build",
+        "build_calc.source_buy": "Buy · {source}",
+        "build_calc.reset_overrides": "Reset overrides",
+        "build_calc.reset_overrides_help": (
+            "Clear every edit in the job pipeline and return to the defaults."
+        ),
+        "build_calc.job_failed": "{item}: {error}",
+        "build_calc.unpriced_materials": "No price is available for: {items}.",
+        "build_calc.totals_withheld": (
+            "Totals are not shown because some jobs or materials could not be priced."
+        ),
+        "build_calc.pnl_header": "Profit and loss",
+        "build_calc.pnl_caption": "{units} × {item}. ISK totals; costs are in parentheses.",
+        "build_calc.pnl_help": (
+            "Whole runs are paid for, so a job can make more than the build uses. Leftover "
+            "materials is the cost of those spare units, at each job's cost per unit. It is "
+            "deducted, so the build cost covers only the units built. Owned materials are "
+            "valued at the price they would cost to buy."
+        ),
+        "build_calc.pnl_alt": "Profit and loss statement for {item}, by sell market",
+        "build_calc.pnl_revenue": "Sales revenue",
+        "build_calc.pnl_sales_tax": "Sales tax",
+        "build_calc.pnl_broker_fee": "Broker fee",
+        "build_calc.pnl_net_revenue": "Net revenue",
+        "build_calc.pnl_materials": "Materials bought",
+        "build_calc.pnl_owned": "Owned materials used",
+        "build_calc.pnl_owned_excluded": "Owned materials used (not counted: {value})",
+        "build_calc.pnl_job_fees": "Job costs",
+        "build_calc.pnl_other": "Other costs",
+        "build_calc.pnl_invention": "Invention",
+        "build_calc.pnl_invention_excluded": "Invention (not counted: {value})",
+        "build_calc.pnl_outlay": "Total costs",
+        "build_calc.pnl_leftovers": "Leftover materials",
+        "build_calc.pnl_build_cost": "Build cost",
+        "build_calc.pnl_profit": "Profit",
+        "build_calc.pnl_margin": "Margin",
+        "build_calc.pnl_unit_cost": "Build cost per unit",
+        "build_calc.pnl_unit_profit": "Profit per unit",
+        "build_calc.build_time": "Longest job chain: {time}",
+        "build_calc.stage_table_header": "Cost by stage",
+        "build_calc.stage_alt": "Materials, job costs and subtotal for each build stage",
+        "build_calc.jobs_table_header": "Jobs",
+        "build_calc.jobs_alt": "Runs, units, leftovers and cost of every job in the build",
+        "build_calc.shopping_header": "Shopping list",
+        "build_calc.shopping_alt": "Materials to buy, with quantity, price and cost",
+        "build_calc.shopping_caption": "{count} items · {volume} m³. Paste into EVE Multibuy:",
+        "build_calc.shopping_empty": "Nothing to buy. Owned materials cover every input.",
+        "build_calc.owned_table_header": "Owned materials used",
+        "build_calc.owned_alt": "Owned materials the build uses, with their value",
+        "build_calc.owned_table_caption": (
+            "Valued at the price each item would cost to buy. Counted in the build cost."
+        ),
+        "build_calc.owned_table_caption_excluded": (
+            "Valued at the price each item would cost to buy. Not counted in the build cost."
+        ),
+        "build_calc.stage_reactions": "Reactions",
+        "build_calc.stage_components": "Components",
+        "build_calc.stage_final": "Final product",
+        "build_calc.column_item": "Item",
+        "build_calc.column_est_units": "Qty needed",
+        "build_calc.column_est_help": (
+            "Units needed after owned materials, estimated from blueprint ME only. "
+            "Structure and rig bonuses lower the calculated quantity. Empty: nothing in the "
+            "plan uses this input."
+        ),
+        "build_calc.column_source": "Build or buy",
+        "build_calc.column_source_help": (
+            "Select list. Build the item, or buy it at the chosen price. Double-click the "
+            "cell to change it."
+        ),
+        "build_calc.column_structure": "Structure",
+        "build_calc.column_structure_help": (
+            "Select list. Where the job runs. Starts as the structure chosen for this stage. "
+            "Ignored for a row that is bought."
+        ),
+        "build_calc.column_other": "Other/unit",
+        "build_calc.column_other_help": (
+            "Extra cost for each unit the job produces, such as a blueprint copy. Ignored "
+            "for a row that is bought."
+        ),
+        "build_calc.column_stage": "Stage",
+        "build_calc.column_jobs": "Jobs",
+        "build_calc.column_materials_cost": "Materials",
+        "build_calc.column_materials_cost_help": (
+            "Materials bought for the jobs in this stage. Inputs built in an earlier stage "
+            "are counted there."
+        ),
+        "build_calc.column_job_cost": "Job costs",
+        "build_calc.column_job_cost_help": "System cost index, facility tax and SCC surcharge.",
+        "build_calc.column_other_total": "Other",
+        "build_calc.column_subtotal": "Subtotal",
+        "build_calc.column_subtotal_help": (
+            "Spent in this stage, before leftover materials are credited."
+        ),
+        "build_calc.column_share": "Share",
+        "build_calc.column_runs": "Runs",
+        "build_calc.column_units": "Units",
+        "build_calc.column_leftover": "Leftover",
+        "build_calc.column_leftover_help": (
+            "Units produced beyond what the plan needs. Their cost is credited as leftover "
+            "materials."
+        ),
+        "build_calc.column_own_cost": "Job total",
+        "build_calc.column_own_cost_help": (
+            "Bought materials, job costs and other costs of this job. Built inputs are not "
+            "included."
+        ),
+        "build_calc.column_unit_cost": "Build/unit",
+        "build_calc.column_unit_cost_help": (
+            "Cost of one unit: this job and every built input below it, spread over the "
+            "units produced."
+        ),
+        "build_calc.column_market_price": "Buy/unit",
+        "build_calc.column_market_price_help": "Price of the item at the default price source.",
+        "build_calc.column_vs_buy": "Build vs buy",
+        "build_calc.column_vs_buy_help": (
+            "Build cost compared with the buy price. Negative: building is cheaper."
+        ),
+        "build_calc.column_material": "Material",
+        "build_calc.column_quantity": "Quantity",
+        "build_calc.column_unit_price": "Unit price",
+        "build_calc.column_price_source": "Price source",
+        "build_calc.column_cost": "Cost",
+        "build_calc.column_volume": "Volume (m³)",
+        "build_calc.column_owned_used": "Used",
+        "build_calc.column_owned_value": "Value",
+        "build_calc.column_owned_value_help": "Quantity used at the price it would cost to buy.",
+        "hit_list.title": "{market_name} Doctrine Hit List",
+        "hit_list.description": (
+            "What the market is missing to reach doctrine targets and to cover the "
+            "coming days of sales. Narrow it to a doctrine or fit, then copy the restock list."
+        ),
+        "hit_list.no_fits": (
+            "No doctrine fits could be loaded for this market. "
+            "If the market has doctrines, try refreshing."
+        ),
+        "hit_list.error_loading_data": (
+            "Local stock could not be read, so the hit list is not shown. Try refreshing."
+        ),
+        "hit_list.sales_unavailable": (
+            "30-day sales history is unavailable. Selected quantities use doctrine targets only."
+        ),
+        "hit_list.filter_doctrine": "Doctrine",
+        "hit_list.filter_doctrine_all": "All doctrines",
+        "hit_list.filter_fit": "Fit",
+        "hit_list.filter_fit_all": "All fits",
+        "hit_list.filter_items": "Doctrine items",
+        "hit_list.filter_items_all": "All items in scope",
+        "hit_list.filter_search": "Search items",
+        "hit_list.filter_search_placeholder": "Item name",
+        "hit_list.filter_coverage_days": "Days of cover",
+        "hit_list.filter_coverage_days_help": (
+            "How many days of sales the stock should last. Sizes the days-of-cover need."
+        ),
+        "hit_list.filter_show": "Show",
+        "hit_list.show_needs": "Needs restock",
+        "hit_list.show_target": "Below target",
+        "hit_list.show_coverage": "Under {days} days",
+        "hit_list.show_all": "All items",
+        "hit_list.filter_source": "Source",
+        "hit_list.filter_source_help": (
+            "Buildable: items with a manufacturing blueprint. "
+            "Faction/Meta: items that cannot be built, such as faction, deadspace, "
+            "and named meta items."
+        ),
+        "hit_list.source_all": "All",
+        "hit_list.source_buildable": "Buildable",
+        "hit_list.source_faction_meta": "Faction/Meta",
+        "hit_list.buildable_unavailable": (
+            "Buildable flags are unavailable, so the Buildable / Faction/Meta "
+            "filter is hidden."
+        ),
+        "hit_list.filter_urgency": "Urgency",
+        "hit_list.critical": "Critical",
+        "hit_list.needs_attention": "Needs attention",
+        "hit_list.filter_categories": "Categories",
+        "hit_list.metric_items": "Doctrine items",
+        "hit_list.metric_items_help": (
+            "Items matching the filters before Show narrows the table."
+        ),
+        "hit_list.metric_below_target": "Below target",
+        "hit_list.metric_below_target_help": "Items with less stock than their doctrine target.",
+        "hit_list.metric_under_coverage": "Under {days} days of cover",
+        "hit_list.metric_under_coverage_help": (
+            "Items whose stock lasts fewer than {days} days at the 30-day average daily sales."
+        ),
+        "hit_list.metric_out_of_stock": "Out of stock",
+        "hit_list.metric_out_of_stock_help": "Items with no units on local sell orders.",
+        "hit_list.table_caption": "{show} · Showing {shown} of {total} matching items",
+        "hit_list.selected_count": " · {count} selected for the restock list",
+        "hit_list.clear_filters": "Clear item filters",
+        "hit_list.column_selected": "Selected",
+        "hit_list.column_selected_help": (
+            "Units to build or buy based on the Quantity setting. "
+            "Multibuy and CSV skip blanks. Select rows to limit both exports."
+        ),
+        "hit_list.empty_view": "No items match these filters.",
+        "hit_list.column_target_pct": "% of target",
+        "hit_list.column_target_pct_help": "Stock as a percent of the target.",
+        "hit_list.column_stock": "Stock",
+        "hit_list.column_stock_help": (
+            "Units on local sell orders. Includes equivalent modules where the "
+            "market treats them as interchangeable."
+        ),
+        "hit_list.column_target": "Target",
+        "hit_list.column_target_help": (
+            "Largest (qty per fit × fit target) among the fits in view that use the item."
+        ),
+        "hit_list.column_need_target": "To target",
+        "hit_list.column_need_target_help": (
+            "Units missing to reach the target. Blank when stock meets it."
+        ),
+        "hit_list.column_days": "Days left",
+        "hit_list.column_days_help": (
+            "Stock ÷ 30-day average daily sales. "
+            "Blank when the item had no sales in the last 30 days."
+        ),
+        "hit_list.column_need_coverage": "{days}-day cover",
+        "hit_list.column_need_coverage_help": (
+            "Units missing to hold {days} days of sales at the 30-day average. "
+            "Blank when stock covers it."
+        ),
+        "hit_list.column_ships": "Used in",
+        "hit_list.column_ships_help": (
+            "Ships using this item, largest requirement first. Parentheses show complete "
+            "fits available, including requirements hidden by filters. Select a row for fit names."
+        ),
+        "hit_list.shopping_header": "Restock list",
+        "hit_list.shopping_basis": "Quantity",
+        "hit_list.shopping_basis_help": (
+            "Sets the Selected column. Larger of both covers the target and the days of cover."
+        ),
+        "hit_list.basis_max": "Larger of both",
+        "hit_list.basis_target": "To target",
+        "hit_list.basis_coverage": "{days}-day cover",
+        "hit_list.shopping_scope_selected": "Items to restock from selected rows: {count}.",
+        "hit_list.shopping_scope_all": "Items to restock: {count}.",
+        "hit_list.shopping_empty": "Nothing to restock for these rows.",
+        "hit_list.shopping_hint": "Paste into EVE Multibuy or a JEveAssets Stockpile.",
+        "hit_list.breakdown_header": "Fit breakdown",
+        "hit_list.breakdown_hint": "Select rows in the table to see every fit that uses them.",
+        "hit_list.column_ship": "Ship",
+        "hit_list.column_ship_help": (
+            "The number in parentheses counts complete fits available across all required items."
+        ),
+        "hit_list.column_fit": "Fit",
+        "hit_list.column_doctrines": "Doctrines",
+        "hit_list.column_fit_qty": "Qty per fit",
+        "hit_list.column_fit_qty_help": "Units of the item in one fit.",
+        "hit_list.column_fits_supplied": "Fits this item supplies",
+        "hit_list.column_fits_supplied_help": (
+            "How many of this fit the item's stock can supply (stock ÷ qty per fit)."
+        ),
+        "hit_list.column_cover_pct": "Of fit target",
+        "hit_list.column_cover_pct_help": (
+            "Fits this item supplies as a percent of the fit target, capped at 100%."
+        ),
     },
     "zh": {
+        "pricer.stock.status": "库存状态",
+        "pricer.stock.critical": "严重不足",
+        "pricer.stock.understocked": "库存不足",
+        "pricer.stock.healthy": "健康",
         "app.page_title": "凛冬联盟市场",
         "app.language_label": "语言",
         "nav.section.market_stats": "市场统计",
@@ -773,7 +1239,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨制造助手",
         "nav.page.doctrine_status": "⚔️建制状态",
         "nav.page.doctrine_report": "📝建制报告",
-        "nav.page.build_costs": "🏗️制造成本",
+        "nav.page.build_costs": "🏗️建筑查找",
+        "nav.page.build_calculator": "🧮制造计算器",
         "nav.page.pricer": "🏷️估价器",
         "nav.page.downloads": "📥下载",
         "nav.page.market_dashboard": "📊 仪表盘",
@@ -792,7 +1259,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.column_ship_hulls": "舰体",
         "dashboard.column_fits_available": "可用装配",
         "dashboard.column_status": "状态",
-        "dashboard.hint_click_market_stats": "选择一行查看市场详情",
         "dashboard.column_target_pct": "装配目标 %",
         "dashboard.column_qty_needed": "需求数量",
         "dashboard.column_fits": "装配数",
@@ -801,9 +1267,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.filter_low_stock": "低库存",
         "dashboard.filter_all": "全部",
         "dashboard.filter_showing": "显示:",
+        "dashboard.shortcut_key": "行内按钮：*{market_icon}* 打开 {market_stats} · *{doctrine_icon}* 打开 {doctrine_status}",
         "doctrine_status.module_filter_banner": "正在显示使用 **{module_name}** 的装配（{fit_count} 项）",
-        "dashboard.row_open_in": "打开于",
-        "dashboard.row_open_hint": "点击某一行以在 {destination} 中打开",
         "nav.back_to_dashboard": "← 仪表盘",
         "doctrine_status.ship_filter_banner": "正在显示 **{ship_name}**（{fit_count} 项装配）",
         "doctrine_status.show_all_fits": "✕ 显示全部装配",
@@ -1021,6 +1486,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "doctrine_status.filter_doctrine": "建制",
         "doctrine_status.filter_stock_status": "库存状态",
         "doctrine_status.filter_ship_group": "舰船分组",
+        "doctrine_status.filter_module": "装备或弹药",
         "doctrine_status.no_filtered_fits": "所选筛选条件下未找到装配。",
         "doctrine_status.ship_group_help": "舰队建制分组。",
         "doctrine_status.image_not_available": "图片不可用",
@@ -1208,6 +1674,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "显示日均成交量和库存天数。",
         "pricer.highlight_doctrine_items": "高亮建制物品",
         "pricer.highlight_doctrine_items_help": "高亮用于建制装配的物品。",
+        "pricer.show_targets": "显示建制目标",
+        "pricer.show_targets_help": "显示每件物品的建制目标数量，以及本地库存占该目标的百分比。",
+        "pricer.column_target": "目标",
+        "pricer.column_target_help": "该物品的建制目标：在使用它的装配中取 MAX(每套装配数量 × 装配目标)。若本市场没有建制装配使用该物品则为空。",
+        "pricer.column_pct_of_target": "目标完成率",
+        "pricer.column_pct_of_target_help": "本地库存占建制目标的百分比。",
+        "pricer.filter.label": "筛选",
+        "pricer.filter.below_target": "低于目标",
+        "pricer.filter.above_jita": "高于吉他价的 {pct}%",
+        "pricer.filter.no_matches": "没有符合所选筛选条件的物品。",
+        "pricer.targets_unavailable": "无法加载建制目标。目标列和“低于目标”筛选已隐藏。",
         "pricer.issues": "问题",
         "pricer.unpriced_items": "⚠️ 有 {count} 个物品无法定价",
         # Janice-style appraisal card layout
@@ -1262,7 +1739,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.error_processing": (
             "定价失败。请检查输入格式后重试；详细信息见应用日志。"
         ),
-        "build_costs.title": "制造成本工具",
+        "build_costs.title": "建筑查找",
         "build_costs.category_label": "选择类别",
         "build_costs.category_placeholder": "舰船",
         "build_costs.category_help": "选择一个类别来筛选分组和物品。",
@@ -1279,6 +1756,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.price_source_esi_average": "ESI 平均价",
         "build_costs.price_source_jita_sell": "吉他卖价",
         "build_costs.price_source_jita_buy": "吉他买价",
+        "build_costs.show_closed_structures_label": "显示非公开建筑",
+        "build_costs.show_closed_structures_help": "显示不对公众开放的建筑。",
+        "build_costs.recalculate_for_structure": "重新计算以查看 {structure} 的成本。",
         "build_costs.structure_compare_label": "建筑",
         "build_costs.structure_compare_placeholder": "所有建筑",
         "build_costs.structure_compare_help": "选择一个建筑来比较制造成本；留空则显示所有建筑。",
@@ -1414,6 +1894,10 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_fetched_at": "抓取时间",
     },
     "de": {
+        "pricer.stock.status": "Bestandsstatus",
+        "pricer.stock.critical": "Kritisch niedrig",
+        "pricer.stock.understocked": "Unterbestand",
+        "pricer.stock.healthy": "Gesund",
         "market_stats.thirty_day_market_stats": "30-Tage-Marktstatistik (zum Einklappen klicken)",
         "app.page_title": "WinterCo Märkte",
         "app.language_label": "Sprache",
@@ -1426,7 +1910,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Doktrinstatus",
         "nav.page.doctrine_report": "📝Doktrinbericht",
-        "nav.page.build_costs": "🏗️Produktionskosten",
+        "nav.page.build_costs": "🏗️Struktursuche",
+        "nav.page.build_calculator": "🧮Produktionsrechner",
         "nav.page.pricer": "🏷️Preisrechner",
         "nav.page.downloads": "📥Downloads",
         "nav.page.market_dashboard": "📊 Dashboard",
@@ -1445,7 +1930,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.column_ship_hulls": "Schiffsh\u00fcllen",
         "dashboard.column_fits_available": "Fits verf.",
         "dashboard.column_status": "Status",
-        "dashboard.hint_click_market_stats": "Zeile ausw\u00e4hlen f\u00fcr Marktdetails",
         "dashboard.column_target_pct": "% Fit-Ziel",
         "dashboard.column_qty_needed": "Ben\u00f6tigt",
         "dashboard.column_fits": "Fits",
@@ -1454,9 +1938,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.filter_low_stock": "Niedriger Bestand",
         "dashboard.filter_all": "Alle",
         "dashboard.filter_showing": "Anzeige:",
+        "dashboard.shortcut_key": "Zeilenschaltflächen: {market_icon} öffnet {market_stats} · {doctrine_icon} öffnet {doctrine_status}",
         "doctrine_status.module_filter_banner": "Zeige Fits, die **{module_name}** verwenden ({fit_count} Fits)",
-        "dashboard.row_open_in": "Öffnen in",
-        "dashboard.row_open_hint": "Zeile anklicken, um sie in {destination} zu öffnen",
         "nav.back_to_dashboard": "← Dashboard",
         "doctrine_status.ship_filter_banner": "Zeige **{ship_name}** ({fit_count} Fits)",
         "doctrine_status.show_all_fits": "✕ Alle Fits anzeigen",
@@ -1760,6 +2243,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "Durchschnittliches Tagesvolumen und Bestandstage anzeigen.",
         "pricer.highlight_doctrine_items": "Doktrin-Items hervorheben",
         "pricer.highlight_doctrine_items_help": "Items hervorheben, die in Doktrin-Fittings verwendet werden.",
+        "pricer.show_targets": "Doktrin-Ziele anzeigen",
+        "pricer.show_targets_help": "Zeigt für jedes Item das Doktrin-Ziel und den lokalen Bestand in Prozent dieses Ziels.",
+        "pricer.column_target": "Ziel",
+        "pricer.column_target_help": "Doktrin-Ziel für dieses Item: MAX(Menge pro Fitting × Fitting-Ziel) über alle Fittings, die es verwenden. Leer, wenn kein Doktrin-Fitting auf diesem Markt das Item verwendet.",
+        "pricer.column_pct_of_target": "% vom Ziel",
+        "pricer.column_pct_of_target_help": "Lokaler Bestand in Prozent des Doktrin-Ziels.",
+        "pricer.filter.label": "Filter",
+        "pricer.filter.below_target": "Unter Ziel",
+        "pricer.filter.above_jita": "Über {pct}% des Jita-Preises",
+        "pricer.filter.no_matches": "Keine Items entsprechen den gewählten Filtern.",
+        "pricer.targets_unavailable": "Doktrin-Ziele konnten nicht geladen werden. Die Ziel-Spalten und der Filter „Unter Ziel“ sind ausgeblendet.",
         "pricer.issues": "Probleme",
         "pricer.unpriced_items": "⚠️ {count} Items konnten nicht bewertet werden",
         # Janice-style appraisal card layout
@@ -1815,7 +2309,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Bewertung fehlgeschlagen. Eingabeformat prüfen und erneut versuchen; "
             "Details stehen im Anwendungslog."
         ),
-        "build_costs.title": "Produktionskostenrechner",
+        "build_costs.title": "Struktursuche",
         "build_costs.category_label": "Kategorie auswählen",
         "build_costs.category_placeholder": "Schiff",
         "build_costs.category_help": "Kategorie auswählen, um Gruppen und Artikel zu filtern.",
@@ -1841,6 +2335,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "market_stats.pill_doctrine_ships": "Doktrin-Schiffe",
         "market_stats.pill_modules": "Module",
         "market_stats.pill_materials": "Materialien",
+        "build_costs.show_closed_structures_label": "Geschlossene Strukturen anzeigen",
+        "build_costs.show_closed_structures_help": "Strukturen anzeigen, die nicht öffentlich zugänglich sind.",
+        "build_costs.recalculate_for_structure": "Neu berechnen, um die Kosten für {structure} zu sehen.",
         "build_costs.structure_compare_label": "Strukturen",
         "build_costs.structure_compare_placeholder": "Alle Strukturen",
         "build_costs.structure_compare_help": (
@@ -2003,6 +2500,10 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_fetched_at": "Abgerufen am",
     },
     "fr": {
+        "pricer.stock.status": "État du stock",
+        "pricer.stock.critical": "Stock critique",
+        "pricer.stock.understocked": "Stock insuffisant",
+        "pricer.stock.healthy": "Stock sain",
         "market_stats.thirty_day_market_stats": "Statistiques du marché sur 30 jours (cliquer pour replier)",
         "app.page_title": "Marchés WinterCo",
         "app.language_label": "Langue",
@@ -2015,7 +2516,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️État Doctrine",
         "nav.page.doctrine_report": "📝Rapport Doctrine",
-        "nav.page.build_costs": "🏗️Coûts Production",
+        "nav.page.build_costs": "🏗️Recherche Structures",
+        "nav.page.build_calculator": "🧮Calcul Production",
         "nav.page.pricer": "🏷️Tarificateur",
         "nav.page.downloads": "📥T\u00e9l\u00e9chargements",
         "nav.page.market_dashboard": "📊 Tableau de bord",
@@ -2034,7 +2536,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.column_ship_hulls": "Coques",
         "dashboard.column_fits_available": "Fits dispo.",
         "dashboard.column_status": "Statut",
-        "dashboard.hint_click_market_stats": "S\u00e9lectionnez une ligne pour les d\u00e9tails du march\u00e9",
         "dashboard.column_target_pct": "% Objectif fits",
         "dashboard.column_qty_needed": "Qt\u00e9 requise",
         "dashboard.column_fits": "Fits",
@@ -2043,9 +2544,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.filter_low_stock": "Stock faible",
         "dashboard.filter_all": "Tout",
         "dashboard.filter_showing": "Affichage :",
+        "dashboard.shortcut_key": "Boutons de ligne : {market_icon} ouvre {market_stats} · {doctrine_icon} ouvre {doctrine_status}",
         "doctrine_status.module_filter_banner": "Affichage des fits utilisant **{module_name}** ({fit_count} fits)",
-        "dashboard.row_open_in": "Ouvrir dans",
-        "dashboard.row_open_hint": "Cliquez sur une ligne pour l'ouvrir dans {destination}",
         "nav.back_to_dashboard": "← Tableau de bord",
         "doctrine_status.ship_filter_banner": "Affichage de **{ship_name}** ({fit_count} fits)",
         "doctrine_status.show_all_fits": "✕ Afficher tous les fits",
@@ -2346,6 +2846,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "Afficher le volume moyen quotidien et les jours de stock.",
         "pricer.highlight_doctrine_items": "Surligner les objets de doctrine",
         "pricer.highlight_doctrine_items_help": "Surligner les objets utilisés dans des fittings de doctrine.",
+        "pricer.show_targets": "Afficher les objectifs de doctrine",
+        "pricer.show_targets_help": "Afficher l'objectif de doctrine de chaque objet et le stock local en pourcentage de cet objectif.",
+        "pricer.column_target": "Objectif",
+        "pricer.column_target_help": "Objectif de doctrine pour cet objet : MAX(quantité par fitting × objectif du fitting) parmi les fittings qui l'utilisent. Vide si aucun fitting de doctrine de ce marché n'utilise l'objet.",
+        "pricer.column_pct_of_target": "% de l'objectif",
+        "pricer.column_pct_of_target_help": "Stock local en pourcentage de l'objectif de doctrine.",
+        "pricer.filter.label": "Filtres",
+        "pricer.filter.below_target": "Sous l'objectif",
+        "pricer.filter.above_jita": "Au-dessus de {pct} % du prix Jita",
+        "pricer.filter.no_matches": "Aucun objet ne correspond aux filtres sélectionnés.",
+        "pricer.targets_unavailable": "Impossible de charger les objectifs de doctrine. Les colonnes d'objectif et le filtre « Sous l'objectif » sont masqués.",
         "pricer.issues": "Problèmes",
         "pricer.unpriced_items": "⚠️ {count} objets n'ont pas pu être estimés",
         # Janice-style appraisal card layout
@@ -2401,7 +2912,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Échec de l'estimation. Vérifiez le format d'entrée et réessayez ; "
             "les détails sont dans le journal de l'application."
         ),
-        "build_costs.title": "Outil de Coût de Production",
+        "build_costs.title": "Recherche de Structures",
         "build_costs.category_label": "Sélectionner une catégorie",
         "build_costs.category_placeholder": "Vaisseau",
         "build_costs.category_help": "Sélectionnez une catégorie pour filtrer les groupes et les objets.",
@@ -2427,6 +2938,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "market_stats.pill_doctrine_ships": "Vaisseaux de doctrine",
         "market_stats.pill_modules": "Modules",
         "market_stats.pill_materials": "Matériaux",
+        "build_costs.show_closed_structures_label": "Afficher les structures fermées",
+        "build_costs.show_closed_structures_help": "Afficher les structures non ouvertes au public.",
+        "build_costs.recalculate_for_structure": "Recalculez pour voir les coûts de {structure}.",
         "build_costs.structure_compare_label": "Structures",
         "build_costs.structure_compare_placeholder": "Toutes les structures",
         "build_costs.structure_compare_help": (
@@ -2589,6 +3103,10 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_fetched_at": "Récupéré le",
     },
     "ru": {
+        "pricer.stock.status": "Состояние запаса",
+        "pricer.stock.critical": "Критически мало",
+        "pricer.stock.understocked": "Недостаточный запас",
+        "pricer.stock.healthy": "Норма",
         "market_stats.thirty_day_market_stats": "Статистика рынка за 30 дней (нажмите, чтобы свернуть)",
         "app.page_title": "Рынки WinterCo",
         "app.language_label": "Язык",
@@ -2601,7 +3119,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Статус доктрины",
         "nav.page.doctrine_report": "📝Отчёт доктрины",
-        "nav.page.build_costs": "🏗️Стоимость производства",
+        "nav.page.build_costs": "🏗️Поиск структур",
+        "nav.page.build_calculator": "🧮Калькулятор производства",
         "nav.page.pricer": "🏷️Оценка",
         "nav.page.downloads": "📥Загрузки",
         "nav.page.market_dashboard": "📊 Панель",
@@ -2620,7 +3139,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.column_ship_hulls": "Корпуса",
         "dashboard.column_fits_available": "Фитов",
         "dashboard.column_status": "Статус",
-        "dashboard.hint_click_market_stats": "Выберите строку для просмотра деталей рынка",
         "dashboard.column_target_pct": "% цели фитов",
         "dashboard.column_qty_needed": "Нужно",
         "dashboard.column_fits": "Фиты",
@@ -2629,9 +3147,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.filter_low_stock": "Мало в наличии",
         "dashboard.filter_all": "Все",
         "dashboard.filter_showing": "Показывается:",
+        "dashboard.shortcut_key": "Кнопки в строке: {market_icon} открывает {market_stats} · {doctrine_icon} открывает {doctrine_status}",
         "doctrine_status.module_filter_banner": "Показаны фиты, использующие **{module_name}** ({fit_count} фитов)",
-        "dashboard.row_open_in": "Открыть в",
-        "dashboard.row_open_hint": "Нажмите на строку, чтобы открыть её в {destination}",
         "nav.back_to_dashboard": "← Панель",
         "doctrine_status.ship_filter_banner": "Показаны **{ship_name}** ({fit_count} фитов)",
         "doctrine_status.show_all_fits": "✕ Показать все фиты",
@@ -2932,6 +3449,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "Показывать средний дневной объём и дни запаса.",
         "pricer.highlight_doctrine_items": "Выделять доктринальные предметы",
         "pricer.highlight_doctrine_items_help": "Выделять предметы, используемые в доктринальных фитах.",
+        "pricer.show_targets": "Показать цели доктрин",
+        "pricer.show_targets_help": "Показывать для каждого предмета цель доктрины и местный запас в процентах от этой цели.",
+        "pricer.column_target": "Цель",
+        "pricer.column_target_help": "Цель доктрины для предмета: MAX(количество на фит × цель фита) по фитам, которые его используют. Пусто, если ни один доктринальный фит на этом рынке не использует предмет.",
+        "pricer.column_pct_of_target": "% от цели",
+        "pricer.column_pct_of_target_help": "Местный запас в процентах от цели доктрины.",
+        "pricer.filter.label": "Фильтры",
+        "pricer.filter.below_target": "Ниже цели",
+        "pricer.filter.above_jita": "Выше {pct}% цены Jita",
+        "pricer.filter.no_matches": "Нет предметов, соответствующих выбранным фильтрам.",
+        "pricer.targets_unavailable": "Не удалось загрузить цели доктрин. Столбцы целей и фильтр «Ниже цели» скрыты.",
         "pricer.issues": "Проблемы",
         "pricer.unpriced_items": "⚠️ {count} предметов не удалось оценить",
         # Janice-style appraisal card layout
@@ -2987,7 +3515,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Не удалось оценить. Проверьте формат ввода и повторите попытку; "
             "подробности в журнале приложения."
         ),
-        "build_costs.title": "Инструмент стоимости производства",
+        "build_costs.title": "Поиск структур",
         "build_costs.category_label": "Выберите категорию",
         "build_costs.category_placeholder": "Корабль",
         "build_costs.category_help": "Выберите категорию для фильтра групп и предметов.",
@@ -3013,6 +3541,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "market_stats.pill_doctrine_ships": "Доктринные корабли",
         "market_stats.pill_modules": "Модули",
         "market_stats.pill_materials": "Материалы",
+        "build_costs.show_closed_structures_label": "Показывать закрытые структуры",
+        "build_costs.show_closed_structures_help": "Показывать структуры, закрытые для публичного доступа.",
+        "build_costs.recalculate_for_structure": "Пересчитайте, чтобы увидеть стоимость для {structure}.",
         "build_costs.structure_compare_label": "Структуры",
         "build_costs.structure_compare_placeholder": "Все структуры",
         "build_costs.structure_compare_help": (
@@ -3175,6 +3706,10 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_fetched_at": "Получено",
     },
     "es": {
+        "pricer.stock.status": "Estado del stock",
+        "pricer.stock.critical": "Nivel crítico",
+        "pricer.stock.understocked": "Stock insuficiente",
+        "pricer.stock.healthy": "Stock saludable",
         "market_stats.thirty_day_market_stats": "Estadísticas del mercado de 30 días (haz clic para contraer)",
         "app.page_title": "Mercados WinterCo",
         "app.language_label": "Idioma",
@@ -3187,7 +3722,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "nav.page.builder_helper": "🔨Builder Helper",
         "nav.page.doctrine_status": "⚔️Estado de Doctrina",
         "nav.page.doctrine_report": "📝Informe de Doctrina",
-        "nav.page.build_costs": "🏗️Costes de Fabricacion",
+        "nav.page.build_costs": "🏗️Buscador de Estructuras",
+        "nav.page.build_calculator": "🧮Calculadora de Fabricacion",
         "nav.page.pricer": "🏷️Calculadora",
         "nav.page.downloads": "📥Descargas",
         "nav.page.market_dashboard": "📊 Panel",
@@ -3206,7 +3742,6 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.column_ship_hulls": "Cascos",
         "dashboard.column_fits_available": "Fits disp.",
         "dashboard.column_status": "Estado",
-        "dashboard.hint_click_market_stats": "Seleccione una fila para ver detalles del mercado",
         "dashboard.column_target_pct": "% Objetivo de fits",
         "dashboard.column_qty_needed": "Cant. necesaria",
         "dashboard.column_fits": "Fits",
@@ -3215,9 +3750,8 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "dashboard.filter_low_stock": "Stock bajo",
         "dashboard.filter_all": "Todo",
         "dashboard.filter_showing": "Mostrando:",
+        "dashboard.shortcut_key": "Botones de fila: {market_icon} abre {market_stats} · {doctrine_icon} abre {doctrine_status}",
         "doctrine_status.module_filter_banner": "Mostrando fits que usan **{module_name}** ({fit_count} fits)",
-        "dashboard.row_open_in": "Abrir en",
-        "dashboard.row_open_hint": "Haga clic en una fila para abrirla en {destination}",
         "nav.back_to_dashboard": "← Panel",
         "doctrine_status.ship_filter_banner": "Mostrando **{ship_name}** ({fit_count} fits)",
         "doctrine_status.show_all_fits": "✕ Mostrar todos los fits",
@@ -3441,6 +3975,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "Mostrar volumen medio diario y días de stock.",
         "pricer.highlight_doctrine_items": "Resaltar objetos de doctrina",
         "pricer.highlight_doctrine_items_help": "Resaltar objetos usados en fittings de doctrina.",
+        "pricer.show_targets": "Mostrar objetivos de doctrina",
+        "pricer.show_targets_help": "Mostrar el objetivo de doctrina de cada objeto y el stock local como porcentaje de ese objetivo.",
+        "pricer.column_target": "Objetivo",
+        "pricer.column_target_help": "Objetivo de doctrina para este objeto: MAX(cantidad por fitting × objetivo del fitting) entre los fittings que lo usan. Vacío si ningún fitting de doctrina de este mercado usa el objeto.",
+        "pricer.column_pct_of_target": "% del objetivo",
+        "pricer.column_pct_of_target_help": "Stock local como porcentaje del objetivo de doctrina.",
+        "pricer.filter.label": "Filtros",
+        "pricer.filter.below_target": "Por debajo del objetivo",
+        "pricer.filter.above_jita": "Por encima del {pct}% del precio de Jita",
+        "pricer.filter.no_matches": "Ningún objeto coincide con los filtros seleccionados.",
+        "pricer.targets_unavailable": "No se pudieron cargar los objetivos de doctrina. Las columnas de objetivo y el filtro «Por debajo del objetivo» están ocultos.",
         "pricer.issues": "Incidencias",
         "pricer.unpriced_items": "⚠️ No se pudieron tasar {count} objetos",
         # Janice-style appraisal card layout
@@ -3496,7 +4041,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "Fallo al tasar. Comprueba el formato de entrada e inténtalo de nuevo; "
             "los detalles están en el registro de la aplicación."
         ),
-        "build_costs.title": "Herramienta de Costes de Fabricacion",
+        "build_costs.title": "Buscador de Estructuras",
         "build_costs.category_label": "Selecciona una categoria",
         "build_costs.category_placeholder": "Nave",
         "build_costs.category_help": "Selecciona una categoria para filtrar grupos y articulos.",
@@ -3522,6 +4067,9 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "market_stats.pill_doctrine_ships": "Naves de doctrina",
         "market_stats.pill_modules": "Módulos",
         "market_stats.pill_materials": "Materiales",
+        "build_costs.show_closed_structures_label": "Mostrar estructuras cerradas",
+        "build_costs.show_closed_structures_help": "Mostrar estructuras no abiertas al público.",
+        "build_costs.recalculate_for_structure": "Recalcule para ver los costos de {structure}.",
         "build_costs.structure_compare_label": "Estructuras",
         "build_costs.structure_compare_placeholder": "Todas las estructuras",
         "build_costs.structure_compare_help": (
@@ -3684,18 +4232,21 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "build_costs.column_fetched_at": "Obtenido",
     },
     "ja": {
+        "pricer.stock.status": "在庫状況",
+        "pricer.stock.critical": "深刻な不足",
+        "pricer.stock.understocked": "在庫不足",
+        "pricer.stock.healthy": "適正",
         "market_stats.thirty_day_market_stats": "30日間の市場統計（クリックで折りたたむ）",
         "dashboard.column_fits": "Fits",
         "dashboard.column_ship_hulls": "船体",
         "dashboard.column_target_pct": "フィット目標 %",
         "doctrine_status.module_filter_banner": "**{module_name}** を使用するフィットを表示中（{fit_count} 件）",
-        "dashboard.row_open_in": "開く先",
-        "dashboard.row_open_hint": "行をクリックして {destination} で開く",
         "nav.back_to_dashboard": "← ダッシュボード",
         "doctrine_status.ship_filter_banner": "**{ship_name}** を表示中（{fit_count} フィット）",
         "doctrine_status.show_all_fits": "✕ すべてのフィットを表示",
         "doctrine_status.module_filter_unavailable": "モジュール ID {module_id} のフィット情報が見つかりません。モジュール フィルターを適用できません。",
-        "nav.page.build_costs": "🏗️製造コスト",
+        "nav.page.build_costs": "🏗️ストラクチャー検索",
+        "nav.page.build_calculator": "🧮製造計算機",
         "common.item": "アイテム",
         "common.category": "カテゴリ",
         "common.group": "グループ",
@@ -3774,6 +4325,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "日次平均取引量と在庫日数を表示。",
         "pricer.highlight_doctrine_items": "ドクトリンアイテムを強調",
         "pricer.highlight_doctrine_items_help": "ドクトリンフィットで使うアイテムを強調表示。",
+        "pricer.show_targets": "ドクトリン目標を表示",
+        "pricer.show_targets_help": "各アイテムのドクトリン目標数と、その目標に対するローカル在庫の割合を表示。",
+        "pricer.column_target": "目標",
+        "pricer.column_target_help": "このアイテムのドクトリン目標：使用するフィット全体での MAX(フィットあたりの数量 × フィット目標)。このマーケットのドクトリンフィットで使われていない場合は空欄。",
+        "pricer.column_pct_of_target": "目標達成率",
+        "pricer.column_pct_of_target_help": "ドクトリン目標に対するローカル在庫の割合。",
+        "pricer.filter.label": "フィルター",
+        "pricer.filter.below_target": "目標未満",
+        "pricer.filter.above_jita": "Jita 価格の {pct}% 超",
+        "pricer.filter.no_matches": "選択したフィルターに一致するアイテムはありません。",
+        "pricer.targets_unavailable": "ドクトリン目標を読み込めませんでした。目標の列と「目標未満」フィルターは非表示です。",
         "pricer.issues": "問題",
         "pricer.unpriced_items": "⚠️ {count} 件のアイテムを価格評価できませんでした",
         # Janice-style appraisal card layout
@@ -3829,7 +4391,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "価格評価に失敗しました。入力形式を確認して再試行してください。"
             "詳細はアプリケーションログを参照してください。"
         ),
-        "build_costs.title": "製造コスト",
+        "build_costs.title": "ストラクチャー検索",
         "build_costs.category_label": "カテゴリ",
         "build_costs.category_help": "製造コストを確認するカテゴリを選択します。",
         "build_costs.group_label": "グループ",
@@ -3886,18 +4448,21 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "market_stats.pill_materials": "素材",
     },
     "ko": {
+        "pricer.stock.status": "재고 상태",
+        "pricer.stock.critical": "심각한 부족",
+        "pricer.stock.understocked": "재고 부족",
+        "pricer.stock.healthy": "적정",
         "market_stats.thirty_day_market_stats": "30일 시장 통계 (클릭하여 접기)",
         "dashboard.column_fits": "Fits",
         "dashboard.column_ship_hulls": "선체",
         "dashboard.column_target_pct": "핏 목표 %",
         "doctrine_status.module_filter_banner": "**{module_name}**을(를) 사용하는 핏 표시 중 ({fit_count}개)",
-        "dashboard.row_open_in": "열기",
-        "dashboard.row_open_hint": "행을 클릭하여 {destination}에서 엽니다",
         "nav.back_to_dashboard": "← 대시보드",
         "doctrine_status.ship_filter_banner": "**{ship_name}** 표시 중 ({fit_count} 피팅)",
         "doctrine_status.show_all_fits": "✕ 모든 피팅 표시",
         "doctrine_status.module_filter_unavailable": "모듈 ID {module_id}의 핏 정보를 찾을 수 없어 모듈 필터를 적용할 수 없습니다.",
-        "nav.page.build_costs": "🏗️생산 비용",
+        "nav.page.build_costs": "🏗️구조물 찾기",
+        "nav.page.build_calculator": "🧮생산 계산기",
         "common.item": "아이템",
         "common.category": "카테고리",
         "common.group": "그룹",
@@ -3976,6 +4541,17 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
         "pricer.show_stock_metrics_help": "일평균 거래량과 재고 일수를 표시합니다.",
         "pricer.highlight_doctrine_items": "독트린 아이템 강조",
         "pricer.highlight_doctrine_items_help": "독트린 핏에 사용되는 아이템을 강조합니다.",
+        "pricer.show_targets": "독트린 목표 표시",
+        "pricer.show_targets_help": "각 아이템의 독트린 목표 수량과 해당 목표 대비 로컬 재고 비율을 표시합니다.",
+        "pricer.column_target": "목표",
+        "pricer.column_target_help": "이 아이템의 독트린 목표: 아이템을 사용하는 핏 전체에서 MAX(핏당 수량 × 핏 목표). 이 마켓의 독트린 핏에서 사용하지 않으면 비어 있습니다.",
+        "pricer.column_pct_of_target": "목표 대비 %",
+        "pricer.column_pct_of_target_help": "독트린 목표 대비 로컬 재고 비율.",
+        "pricer.filter.label": "필터",
+        "pricer.filter.below_target": "목표 미만",
+        "pricer.filter.above_jita": "Jita 가격의 {pct}% 초과",
+        "pricer.filter.no_matches": "선택한 필터와 일치하는 아이템이 없습니다.",
+        "pricer.targets_unavailable": "독트린 목표를 불러오지 못했습니다. 목표 열과 '목표 미만' 필터가 숨겨집니다.",
         "pricer.issues": "문제",
         "pricer.unpriced_items": "⚠️ {count}개 아이템을 평가할 수 없습니다",
         # Janice-style appraisal card layout
@@ -4031,7 +4607,7 @@ TRANSLATIONS: Final[dict[str, dict[str, str]]] = {
             "가격 평가에 실패했습니다. 입력 형식을 확인하고 다시 시도하세요. "
             "자세한 내용은 애플리케이션 로그를 확인하세요."
         ),
-        "build_costs.title": "생산 비용",
+        "build_costs.title": "구조물 찾기",
         "build_costs.category_label": "카테고리",
         "build_costs.category_help": "생산 비용을 확인할 카테고리를 선택하세요.",
         "build_costs.group_label": "그룹",

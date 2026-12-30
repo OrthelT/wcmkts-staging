@@ -173,7 +173,7 @@ def check_selected_item(
         st.session_state.selected_item = selected_item_label
         st.session_state.selected_item_en = selected_item_en
         st.session_state.selected_item_id = selected_item_id
-        jita_price = get_price_service().get_jita_price(selected_item_id).sell_price
+        jita_price = get_price_service().get_jita_prices(selected_item_id).sell_price
         st.session_state.jita_price = jita_price if jita_price else None
         return selected_item_id
 
@@ -463,7 +463,7 @@ def main():
             with img_col:
                 if image_id:
                     if isship:
-                        st.image(f'https://images.evetech.net/types/{image_id}/render?size=64')
+                        st.image(f'https://images.evetech.net/types/{image_id}/render?size=64',link=f'https://images.evetech.net/types/{image_id}/render')
                     else:
                         st.image(f'https://images.evetech.net/types/{image_id}/icon?size=64')
             with name_col:
@@ -647,7 +647,7 @@ def main():
         )
         chart_col, history_col = st.columns([2, 1])
         with chart_col:
-            render_isk_volume_chart_ui(market_service, language_code)
+            render_isk_volume_chart_ui(market_service, language_code, with_table=True)
         with history_col:
             render_isk_volume_table_ui(market_service, language_code)
 
@@ -669,7 +669,7 @@ def main():
         selected_history = market_service._repo.get_history_by_type(selected_item_id)
 
         if history_chart:
-            st.plotly_chart(history_chart, config={'width': 'content'})
+            st.plotly_chart(history_chart, width="stretch")
 
         if selected_history is not None and not selected_history.empty:
                     logger.info(f"Displaying history data for {selected_item_id}")

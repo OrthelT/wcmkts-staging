@@ -140,8 +140,63 @@
 [import_helper]
     default_shipping_cost = 445
 
+[pricer]
+    # The "above Jita" row filter keeps items whose local sell price is more
+    # than this percent of the Jita sell price.
+    above_jita_pct = 120
+    stock_critical_pct = 20
+    stock_healthy_min_pct = 80
+    # Per-request timeout for the Fuzzwork fallback that prices items missing
+    # from jita_prices. The first failed request skips the remaining chunks.
+    fuzzwork_timeout_seconds = 5
+
+# Stock as a percent of doctrine target. Each band has one cell colour and one
+# icon; the Pricer tables and the "Stock Status" help text read them from here.
+[pricer.stock_colors]
+    critical = "#991b1b"
+    understocked = "#9a3412"
+    healthy = "#166534"
+
+[pricer.stock_icons]
+    critical = "🔴"
+    understocked = "🟠"
+    healthy = "🟢"
+
+[hit_list]
+    # Days of sales the Hit List's coverage column restocks to. The page offers
+    # each option; default_coverage_days must be one of them.
+    coverage_day_options = [7, 14, 30]
+    default_coverage_days = 14
+
+[build_costs]
+    # Material breakdown shows this structure when no compare structure is selected
+    # and it is among the results (4-HWWF - WinterCo. Construction Center).
+    default_material_structure_id = 1035603743755
+    # Structures left out of standard capital builds even though a shipyard
+    # flag would qualify them. Supercapital builds are unaffected.
+    # 1046452498926 = C-J7CR - New Super No Cap
+    no_capital_structure_ids = [1046452498926]
+    # Default "Max jumps" for the location filter on Structure Finder and
+    # Build Calculator. The filter is off until a system is chosen.
+    default_max_jumps = 5
+
+[build_calculator]
+    # Default ME / TE for component blueprints in the job pipeline.
+    component_me = 10
+    component_te = 20
+    # Default selling costs, in percent of the sell price. Editable on the page.
+    sales_tax_pct = 3.37
+    local_broker_fee_pct = 1.0
+    jita_broker_fee_pct = 1.5
+    # Level (0-5) assumed for every invention skill when pricing invention:
+    # the encryption methods and the datacore sciences.
+    invention_skill_level = 4
+
 [i18n]
     default_language = "en"
+
+[ui]
+    show_sde_version = true # footer below the legal notice
 
 [eve_sso]
     client_id = "f9aae67fb3af430db7242e1f26d46f1d"

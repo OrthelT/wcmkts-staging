@@ -38,6 +38,7 @@ pages = {
     ],
     translate_text(current_language, "nav.section.analysis_tools"): [
         st.Page("pages/low_stock.py", title=translate_text(current_language, "nav.page.low_stock")),
+        st.Page("pages/hit_list.py", title=translate_text(current_language, "nav.page.hit_list")),
         st.Page(
             "pages/import_helper.py",
             title=translate_text(current_language, "nav.page.import_helper"),
@@ -57,6 +58,10 @@ pages = {
         st.Page(
             "pages/build_costs.py",
             title=translate_text(current_language, "nav.page.build_costs"),
+        ),
+        st.Page(
+            "pages/build_calculator.py",
+            title=translate_text(current_language, "nav.page.build_calculator"),
         ),
         st.Page("pages/pricer.py", title=translate_text(current_language, "nav.page.pricer")),
     ],

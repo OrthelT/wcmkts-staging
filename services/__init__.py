@@ -17,7 +17,6 @@ from services.price_service import (
     get_price_service,
     # Domain models
     PriceResult,
-    BatchPriceResult,
     FitCostAnalysis,
     PriceSource,
     # Providers (for custom configuration)
@@ -55,6 +54,7 @@ from services.pricer_service import (
     get_pricer_service,
     # Supporting classes
     SDELookupService,
+    get_sde_lookup_service,
 )
 
 from services.low_stock_service import (
@@ -79,6 +79,11 @@ from services.import_helper_service import (
 from services.builder_helper_service import (
     BuilderHelperService,
     get_builder_helper_service,
+)
+
+from services.hit_list_service import (
+    HitListService,
+    get_hit_list_service,
 )
 
 from services.selection_service import (
@@ -131,7 +136,6 @@ __all__ = [
     "JitaPriceService",
     "get_price_service",
     "PriceResult",
-    "BatchPriceResult",
     "FitCostAnalysis",
     "PriceSource",
     "FuzzworkProvider",
@@ -154,6 +158,7 @@ __all__ = [
     "PricerService",
     "get_pricer_service",
     "SDELookupService",
+    "get_sde_lookup_service",
     # Low Stock Service
     "LowStockService",
     "get_low_stock_service",
@@ -191,6 +196,9 @@ __all__ = [
     # Builder Helper Service
     "BuilderHelperService",
     "get_builder_helper_service",
+    # Hit List Service
+    "HitListService",
+    "get_hit_list_service",
     # Admin Services
     "AdminService",
     "get_admin_service",

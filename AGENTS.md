@@ -10,25 +10,61 @@ It covers three market hubs (primary, deployment, market3) in one app; `ui/marke
 
 **Important:** ESI calls to update market data are handled in a separate repository: https://github.com/OrthelT/mkts_backend
 
+## Pending: `sdetypes` changes at the next production SDE update
+
+Status as of 2026-12-11: **the column is in production** (`PRAGMA table_info(sdetypes)` on the pulled `sdelite2.db` replica lists `is_buildable`). The ORM steps below are still open. Remove this section once they are done.
+
+The SDE builder (`/home/orthel/workspace/eve/sdeupdate`, see its `CLAUDE.md` "November updates") changes the `sdetypes` table in the `sdelite` database. The changes were pushed to the test database (`sdelitetest`) on 2026-11-14 and passed verification. Production (`sdelite2`) receives them on the next `pipeline.py update` run against it.
+
+### What changes in `sdetypes`
+
+1. **New column `is_buildable INTEGER`** (0 or 1, never NULL). 1 means the type is the product of a published manufacturing blueprint and is practical to build. Rules:
+   - Always buildable by category: Celestial (2), Material (4), Ship (6, including faction ships), Drone (18), Deployable (22), Starbase (23), Reaction (24), Subsystem (32), Infrastructure Upgrades (39), Sovereignty Structures (40), Orbitals (46), Structure (65), Structure Module (66), Fighter (87).
+   - Module (7): Tech I and Tech II only.
+   - Charge (8): Tech I, Tech II, structure meta groups, or no meta group. Faction ammunition is 0.
+   - Commodity (17): all except Abyssal (mutaplasmids).
+   - Implant (20): controlled by `[buildable] implants` in the SDE builder's `settings.toml`. The current value is `"all"`.
+   - In the test database 3,419 of 27,424 types are 1.
+2. **`metaGroupID` / `metaGroupName` fallback.** CCP omits the meta group for base items without variations. 726 such types (e.g. Tormentor, bombs, Large Micro Jump Drive, 467 implants) change from NULL to `1` / `Tech I`. About 15,300 types (SKINs, commodities, skills, minerals, blueprints) stay NULL.
+
+### Required change in this repo, after production has the column
+
+Do not make this change earlier: `SdeTypes` ORM queries select every mapped column, so mapping a column that production lacks raises `no such column: is_buildable`.
+
+1. Confirm production has the column: `PRAGMA table_info(sdetypes)` on the pulled `sdelite` replica lists `is_buildable`.
+2. In `sdemodels.py::SdeTypes`, add the field after `repackagedVolume` and add it to `__repr__`:
+   ```python
+   is_buildable: Mapped[int] = mapped_column(Integer, nullable=True)
+   ```
+3. Add `is_buildable` to the `sdetypes` fixtures that create the table by hand (`tests/test_admin_repo.py`, `tests/test_pricer_service.py`) and to the `SdeTypes` rows in `demo_data.py`, where a test or demo page reads the column.
+4. Add an entry to `changelog.md`.
+
+### Behavior to check after the production update
+
+- Any filter on `metaGroupID = 1` now matches 726 more types. `services/low_stock_service.py` accepts a `metagroup_id` filter. The Tech II (`= 2`) and Faction (`= 4`) lookups in `repositories/sde_repo.py` are unaffected.
+- The Hit List "Source" filter reads `is_buildable` through `SDERepository.get_buildable_flags()` (raw SQL through `read_df()`). Read it the same way elsewhere, per the read convention below.
+
 ## Project Structure & Module Organization
 
 ### Application Entry Point
-- **`app.py`**: Streamlit entry point with page routing to 10 pages across 2 sections ("Market Stats" and "Analysis Tools")
+- **`app.py`**: Streamlit entry point with page routing to 12 pages across 2 sections ("Market Stats" and "Analysis Tools")
 
 ### UI Pages (`pages/` directory)
 All pages follow consistent patterns with Streamlit best practices:
 
-1. **`market_dashboard.py`** (🏠 Market Dashboard, default landing page) - Doctrine Ships, Popular Modules, Minerals, and Isotopes tables with checkbox-driven deep links into Doctrine Status / Market Stats. Constrained to low-stock doctrine items by default (toggle to view all). KPIs sourced from the marketorders order book (matches Market Stats sell-order value).
+1. **`market_dashboard.py`** (🏠 Market Dashboard, default landing page) - Doctrine Ships, Popular Modules, Minerals, and Isotopes tables with pinned `ButtonColumn` icons (📈 Market Stats, ⚔️ Doctrine Status) that call `st.switch_page` from the click callback, so navigation skips the dashboard rerun. `click.row` indexes the data passed to `st.dataframe`, not the visual order after a header sort. Constrained to low-stock doctrine items by default (toggle to view all). KPIs sourced from the marketorders order book (matches Market Stats sell-order value).
 2. **`market_stats.py`** (📈 Market Stats) - Primary market data visualization with interactive Plotly charts, market orders, statistics, and historical data. The ISK volume chart's window is a day selector (7/30/60/90/120/365/all, default 30) in Chart Controls; the per-date sum happens in SQL, so the page never loads the full history frame. 30-Day stats expander includes category pills (all/ships/doctrine ships/modules/materials, shuttles excluded from ships) and a daily ISK+volume activity chart.
 3. **`doctrine_status.py`** (⚔️ Doctrine Status) - Doctrine fit status tracking with stock levels, costs, and market availability. Supports `module_id` query param for module-filtered deep links from the dashboard.
 4. **`doctrine_report.py`** (📝 Doctrine Report) - Detailed doctrine analysis and reporting
 5. **`low_stock.py`** (⚠️ Low Stock) - Low inventory alerting system with category filtering
-6. **`build_costs.py`** (🏗️ Build Costs) - Manufacturing cost analysis sourced from the synced `buildcost.db` catalog with structure/rig configuration and industry indices
-7. **`builder_helper.py`** (🛠️ Builder Helper) - Per-item manufacturing profitability table with ROI, ISK/hour, 30-day profit, and turnover, plus market-supply columns (current stock, days of cover, doctrine `target_qty`, and a suggested build `need`). Price-basis toggle (30-day avg / current) and stock filters (min-days / below-target / doctrine-only). Selected rows export to an EVE-Multibuy `st.code` block and CSV. Sourced from synced builder-cost catalog.
-8. **`downloads.py`** (📥 Downloads) - Centralized CSV export for market data, doctrine fits, low stock items, and SDE tables. Uses Streamlit's callable pattern for lazy data loading.
-9. **`pricer.py`** (💰 Pricer) - Item and fitting price calculator similar to [Janice](https://janice.e-351.com/). EFT input renders a Janice-style fit availability hero (focal fits-available count, bottleneck callout, faction-equivalent aggregation toggle); tab- or space-separated multibuy renders a per-item grid with local + Jita totals.
-10. **`import_helper.py`** (Import Helper) - A visualisation tool to discover items with significantly larger price margin compared with Jita sell. Helps importers quickly spot price hikes to undercut.
-11. **`admin.py` and `admin_doctrines.py`** - Admin interfaces for watchlist and doctrine management (currently disabled during the pyturso migration; re-enabling requires a local-write-plus-push redesign).
+6. **`build_costs.py`** (🏗️ Structure Finder, formerly Build Costs; the file name and `/build_costs` URL are unchanged) - Prices one manufacturing job at every structure that can run it, through the EVE Ref cost API. Sidebar inputs come from `pages/components/build_inputs.py` and are shared with Build Calculator (`persist_state="session"`, fixed keys). A "Near system" + "Max jumps" filter limits structures to a stargate jump range (`SDERepository.get_system_graph()`, read from `csvfiles/system_jumps.csv`; no ESI route calls) and adds a Jumps column. "Near system" offers only systems that hold a structure (`BuildCostService.get_structure_system_ids()`), so "Show closed structures" is drawn above it and adds the systems whose structures are all closed. With a system chosen, every structure select on both pages lists the nearest structure first and labels each with its distance (`order_by_jumps()`, `structure_label()` in `pages/components/build_inputs.py`). "Other costs per unit" is added to cost per unit and total cost at display time, so it needs no recalculation. Cost requests send the structure's `system_id`, so EVE Ref resolves the security class itself; the app still sends its own cost index.
+7. **`build_calculator.py`** (🧮 Build Calculator) - End-to-end cost of a product through its whole production tree, in one keyed fragment (`build_calculator_body`). Top to bottom: a header grid (`st.grid` + `st.card`: product, net profit per item and in total, local and Jita sell price, costs per item, build cost), two settings cards (final / component / reaction structure; material price source and build-depth preset), the Calculate button, then three expanders: advanced options (component ME/TE, other cost per unit, sales tax and broker fees, an "Include invention cost" toggle, and for a Tech II product a decryptor select), owned materials (a pasted item list, parsed by `PricerService.parse_items()`, and a toggle to count its value in the build cost), and the job pipeline. The pipeline has one `st.data_editor` per stage (Reactions, Components) where each buildable input is set to build (structure, ME/TE) or buy (ESI Average / Jita Sell / Jita Buy) with an optional other cost per unit; the final product is one line below them. Results: a profit and loss statement for the local hub and Jita (`pnl_frame()`), cost by stage, and tabs for the shopping list (EVE Multibuy block and CSV), the jobs with build-vs-buy, and the owned materials used. The header and the Calculate button are drawn into containers created at the top of the fragment, because they depend on the plan and the result the code below them builds. Taxes and the two toggles are applied at display time (`summarize_costs()`), so changing them needs no new calculation; owned materials change the jobs, so they do. The editors get the unedited default frame on every run and Streamlit layers the user's edits on top; `apply_edits()` reads the same edits from session state for the estimates. The row set depends only on the tree, so edits stay attached to their rows; "Reset overrides" cycles the editor key. A row whose structure is not in range is reported and blocks Calculate; it never falls back to another structure. Costs are withheld when any job or material has no price (`BuildPlanResult.complete`). Results are marked out of date when the plan changes after a calculation. Decryptor: the select (key `bc_decryptor`, default none, options from `SDERepository.get_decryptors()`) is inside the fragment, but it changes the sidebar, so `main()` reads it from session state and the fragment calls `st.rerun()` when its value differs from the one `main()` used. With a decryptor active the final job uses the runs, ME and TE of one invented blueprint copy (`BuildCalculatorService.get_invented_blueprint()`, read from the cost API because the SDE replica has no invention data), the sidebar inputs are disabled under a message and a "Clear decryptor" button (`RunLock` in `build_inputs.py`), and the manual values return when it is cleared. If that lookup fails the page shows an error and stops; it does not use the manual values. Invention is priced with every invention skill at `[build_calculator] invention_skill_level` (default 4).
+8. **`builder_helper.py`** (🛠️ Builder Helper) - Per-item manufacturing profitability table with ROI, ISK/hour, 30-day profit, and turnover, plus market-supply columns (current stock, days of cover, doctrine `target_qty`, and a suggested build `need`). Price-basis toggle (30-day avg / current) and stock filters (min-days / below-target / doctrine-only). Selected rows export to an EVE-Multibuy `st.code` block and CSV. Sourced from synced builder-cost catalog.
+9. **`downloads.py`** (📥 Downloads) - Centralized CSV export for market data, doctrine fits, low stock items, and SDE tables. Uses Streamlit's callable pattern for lazy data loading.
+10. **`pricer.py`** (💰 Pricer) - Item and fitting price calculator similar to [Janice](https://janice.e-351.com/). EFT input renders a Janice-style fit availability hero (focal fits-available count, bottleneck callout, faction-equivalent aggregation toggle); tab- or space-separated multibuy renders a per-item grid with local + Jita totals. Both tables show each item's doctrine target (`DoctrineRepository.get_target_quantities()`, attached to `PricedItem.target_qty` at pricing time) and local stock as a percent of that target, behind a "Show Doctrine Targets" checkbox (default on). `st.pills` row filters (`apply_row_filters()`, selected filters combine with AND): below target, and local sell above `[pricer] above_jita_pct` (default 120) percent of Jita sell on the multibuy table. A filter is offered only while its columns are shown; add later filters as new pill ids there. Failed lookups stay distinguishable from empty data: `get_local_prices()` returns no entry for a failed read (stock unknown, percent blank), and a failed target lookup sets `PricerResult.targets_unavailable`, which hides the target columns and the below-target pill behind a warning. `set_active_market()` discards `pricer_result` on a hub switch.
+11. **`import_helper.py`** (Import Helper) - A visualisation tool to discover items with significantly larger price margin compared with Jita sell. Helps importers quickly spot price hikes to undercut.
+12. **`hit_list.py`** (🎯 Hit List) - Doctrine restock list for the active hub: one row per item used by a doctrine fit, with the quantity needed to reach its doctrine target, the quantity needed to hold N days of sales (`[hit_list] coverage_day_options`, default 14), and the ships whose fits use it. In-page filters: doctrine, fit, item search, category pills, a "Show" control (needs restock / below target / under N days / all), and a "Source" control (All / Buildable / Faction/Meta) that splits items on `sdetypes.is_buildable`: Buildable is 1, Faction/Meta is 0 (faction, deadspace, named meta items, boosters, ice products), and an item with no flag appears only under All. A doctrine or fit filter recomputes the target from the fits in view (the largest `fit_qty × ship_target` among them), so the list answers "what does this doctrine need". Row selection (`st.dataframe(on_select="rerun")`) narrows the shopping list (EVE-Multibuy `st.code` block + CSV, quantity basis: larger of both / to target / N-day cover) and fills the fit breakdown table. The stock-band icons reuse the Pricer bands (`[pricer]`, `[pricer.stock_icons]`). Failed reads stay distinguishable from empty data: unreadable stock raises `HitListUnavailable` (error, no table), unavailable 30-day sales hide the coverage columns behind a warning, and an unreadable `is_buildable` (e.g. an SDE replica that predates the column) hides the "Source" control behind a warning.
+13. **`admin.py` and `admin_doctrines.py`** - Admin interfaces for watchlist and doctrine management (currently disabled during the pyturso migration; re-enabling requires a local-write-plus-push redesign).
 
 ### Core Modules
 
@@ -41,7 +77,7 @@ All pages follow consistent patterns with Streamlit best practices:
 - **`models.py`**: SQLAlchemy ORM models using modern `mapped_column()` syntax
   - MarketStats, MarketOrders, MarketHistory, Doctrines, ShipTargets, DoctrineFits, ModuleEquivalents, etc.
 - **`sdemodels.py`**: SDE (Static Data Export) ORM models for InvTypes, InvGroups, InvCategories, Localization
-- **`build_cost_models.py`**: Manufacturing models for Structures, IndustryIndex, Rigs
+- **`build_cost_models.py`**: Manufacturing models for Structures, StructureRig, IndustryIndex, Rigs. `structures` carries `has_manufacturing_plant` / `has_capital_shipyard` / `has_supercapital_shipyard` / `is_open` flags (imported by the backend's `add-structure`); `BuildCostService.module_flags_for_group()` maps an item's group to the flags that can build it, and `BuildCostService.get_structures()` (used by both the page and the cost requests) also drops `settings.toml [build_costs].no_capital_structure_ids` from standard capital builds. `rig_1..rig_3` are deprecated in favor of `structure_rigs` and will be dropped by the backend
 
 **Pricer Module (`parser/` directory):**
 - **`parser.py`**: Input parsing for EFT fittings and tab-separated item lists (contributed open source code)
@@ -52,10 +88,12 @@ All pages follow consistent patterns with Streamlit best practices:
 **Service Layer (`services/` directory):**
 - **`services/doctrine_service.py`**: DoctrineService and FitDataBuilder for doctrine fit aggregation
 - **`services/market_service.py`**: MarketService for 30-day metrics, ISK volume calculations, and Plotly chart creation. ISK volume arrives pre-aggregated per date from `MarketRepository.get_isk_volume_by_date()`; the service only re-groups it into weeks/months/years
-- **`services/build_cost_service.py`**: BuildCostService for stored build-cost catalog browsing and per-item snapshot summaries
+- **`services/build_cost_service.py`**: BuildCostService for stored build-cost catalog browsing and per-item snapshot summaries. `cost_url()` builds one EVE Ref request for a manufacturing or reaction job, and `fetch_cost()` returns the whole response or an error message. `cost_url(invention=...)` adds the decryptor and the invention skill level (`INVENTION_SKILL_PARAMS`, all sent at one level) to the request; the API takes the invention cost index from `system_id`. `get_structures()`, `get_component_structures()` and `get_reaction_structures()` accept `in_systems` (a jump-range filter). Reaction structures are every Athanor and Tatara in `structures` (`REFINERY_TYPE_IDS`): the table has no reactor flag
+- **`services/build_calculator_service.py`**: BuildCalculatorService. `get_tree()` resolves the production tree from `SDERepository.get_industry_recipes()` (manufacturing from `industryActivityProducts`, reactions from `invTypeReactions`). `calculate()` prices the tree level by level from the root, because EVE Ref prices one job level per request: demand is summed across parents before runs are rounded up, whole runs are charged, and each level is fetched concurrently. Owned stock (`BuildPlan.owned`) is used first: a bought material is bought short by it, and a built input is built only for the demand it does not cover (`_supply_from_stock()` moves the covered share of each consuming job from `built_inputs` to an owned `MaterialLine`). `BuildPlan.invention` (skill level and decryptor) goes with the final job's request only. A failed job is reported in `result.errors` and its inputs are not priced
 - **`services/builder_helper_service.py`**: BuilderHelperService for the Builder Helper profitability table — joins synced `buildcost.db` catalog with watchlist metadata and market prices; supports 30-day-avg / current price-basis toggle and computes market-supply columns (current stock, days of cover, doctrine `target_qty` via `DoctrineRepository.get_target_quantities()`, and a `min_days`-aware build `need` from the pure `_compute_need()` helper)
-- **`services/price_service.py`**: JitaPriceService with provider chain (DB cache → Fuzzwork → Janice) for Jita price lookups with caching. Sole batch entry point is `get_jita_prices(type_ids) -> BatchPriceResult`; use `.prices` (dict[TypeID, PriceResult]) or `.to_dict()` (dict[TypeID, Price]).
-- **`services/pricer_service.py`**: PricerService orchestrates EFT/multibuy parsing, SDE resolution, Jita + local market lookups, fit availability computation (via `compute_fit_availability`), and doctrine cross-references for the Pricer page
+- **`services/hit_list_service.py`**: HitListService for the Hit List page. `get_fit_requirements()` joins `DoctrineRepository.get_all_fits()` to `get_all_targets()` (one row per fit and item, `required_qty = fit_qty × ship_target`); the pure `build_hit_list()` collapses those rows to one per item with `need_target`, `need_coverage` (30-day average daily volume × coverage days, rounded up, minus stock) and `need_max`; `build_fit_breakdown()` lists the fits behind selected items. Stock includes equivalent modules when `[module_strategy] use_equivalent` is on, as on Low Stock. Sales are always read for every doctrine item, so each filter scope shares one cached 30-day volume query. `is_buildable` comes from `SDERepository.get_buildable_flags()` (one cached read of every flagged type); `HitList.buildable_known` is False when that read fails or returns nothing
+- **`services/price_service.py`**: JitaPriceService with provider chain (DB cache → Fuzzwork → Janice) for Jita price lookups with caching. Sole entry point is `get_jita_prices()`: a list of type ids returns `dict[TypeID, PriceResult]`, and a single type id returns its `PriceResult`. A lookup that hit a network error has `PriceResult.retryable` set and is not cached.
+- **`services/pricer_service.py`**: PricerService orchestrates EFT/multibuy parsing, SDE resolution, Jita + local market lookups, fit availability computation (via `compute_fit_availability`), and doctrine cross-references for the Pricer page. `parse_items()` is the parse-and-resolve step alone (no price lookup); Build Calculator uses it for pasted owned materials
 - **`services/low_stock_service.py`**: LowStockService for low stock analysis with filtering (categories, doctrines, fits, tech2/faction items)
 - **`services/import_helper_service.py`**: ImportHelperService for computing local-vs-Jita price comparisons including shipping cost, profit margin, 30-day turnover, and capital utilisation
 - **`services/categorization.py`**: ConfigBasedCategorizer for ship role categorization via Strategy pattern
@@ -71,9 +109,10 @@ All pages follow consistent patterns with Streamlit best practices:
 - **`domain/pricer.py`**: Domain models including `PricedItem`, `PricerResult`, `FitAvailabilitySummary`, `ItemAvailability`, and `InputFormat` enum for EFT vs multibuy detection. `FitAvailabilitySummary` derives `bottleneck_items`, `counted_item_count`, `used_equivalents`, and `stock_unknown_count` as `@property` from `items`.
 - **`domain/doctrine_names.py`**: Passthrough for doctrine name resolution; DB-backed lookup lives in `DoctrineRepository`
 - **`domain/market_config.py`**: `MarketConfig` frozen dataclass representing a market hub's configuration (key, name, short_name, region_id, database_alias)
+- **`domain/build_plan.py`**: Build Calculator model (stdlib only): `Recipe`, `BuildTree`, `JobChoice`, `BuildPlan`, `JobResult`, `MaterialLine` (bought and owned quantity of one input), `BuildPlanResult`, `CostSummary`, `Decryptor`, `Invention`, `InventedBlueprint`, plus `build_tree()`, `estimate_plan()` (quantities from blueprint ME only, shown before calculating), `unit_costs()` (a job's cost and its built inputs' cost, spread over every unit it produces), `summarize_costs()` (the cost lines; leftover units are credited at their job's unit cost, so the build cost is the cost of the final units alone), `material_totals()` and `stage_for()` (three stages: reactions, components, final)
 
 **UI Components (`ui/` directory):**
-- **`ui/popovers.py`**: Reusable market data popover components with item images, market stats, Jita prices, and doctrine usage. Pass pre-fetched `jita_prices` dict to avoid per-popover API calls (Jita fetching is disabled by default)
+- **`ui/popovers.py`**: Reusable market data popover components with item images, market stats, Jita prices, and doctrine usage. Pass pre-fetched `jita_prices` dict to avoid per-popover API calls (Jita fetching is disabled by default). Pass a `doctrine_usage` map from `services.doctrine_service.build_doctrine_usage(raw_df)` for the "Used In Fits" section; the popover runs no doctrine query of its own
 - **`ui/formatters.py`**: Pure formatting functions for prices, percentages, image URLs
 - **`ui/column_definitions.py`**: Streamlit column_config definitions for data tables; supports localized column headers via `get_doctrine_report_column_config(language_code)` and friends
 - **`ui/i18n.py`**: Lightweight UI translation system with ~132 keys covering navigation, labels, tooltips, and column headers across 8 languages (EN, ZH, DE, FR, RU, ES, JP, KR). Used via `translate_text(language_code, key)`.
@@ -98,6 +137,11 @@ Non-obvious: `sdelite.db.localizations` holds ~210k localized item names for 8 l
 (de, en, es, fr, ja, ko, ru, zh), accessed via `SDERepository.get_localized_name()` /
 `get_localized_names()` / `get_all_translations()`. It falls back to English for the ~20
 items with no translation in the requested language.
+
+**`csvfiles/system_jumps.csv`** is the stargate graph (`system_id,system_name,neighbors`, 5,268 systems)
+behind the build tools' jump-range filter. It is generated from the SDE builder's `mapSolarSystems.jsonl` and
+`mapStargates.jsonl`, not synced: regenerate it when CCP adds or reconnects systems (see the comment at
+`_SYSTEM_JUMPS_CSV` in `repositories/sde_repo.py`).
 
 ## Database Architecture
 
@@ -150,6 +194,8 @@ The only acceptable default is when the context module is genuinely unavailable 
 **For global configuration parameters, always use the `settings.toml` → `settings_service` path unless there is a strong reason to configure it separately.** Do not introduce a parallel config mechanism (a hard-coded constant, a second mapping, an env-only switch) when the value belongs alongside the rest of app config. Parallel mechanisms drift: the config the app reasons about and the config that actually drives behavior diverge, and the gap is invisible until something silently breaks.
 
 Concretely, a config value should have a single source of truth that every consumer reads. For market hubs this means `DatabaseConfig` resolves Turso credentials from the same `MarketConfig.turso_secret_key` the rest of the app reads (see `config._resolve_turso_section`), rather than a separate `{alias}_turso` convention that can disagree with the market config. Add a `SettingsService` accessor for new global params; don't scatter `settings_dict[...]` reads or second copies of a default.
+
+**Define a shared display attribute once.** If an attribute should look the same everywhere it appears and we may want to change it, define it in one place and have every use read from there. Do not repeat it in each place that uses it. Example: the Pricer stock bands, their cell colours, and their coloured icons (🔴🟠🟢) are set in `settings.toml` (`[pricer]`, `[pricer.stock_colors]`, `[pricer.stock_icons]`). `ui/stock_target.py` builds the band legend from those values; it is not stored as a string in each of the 8 i18n language tables. Translate only words: a string with no words, such as an icon legend, does not belong in `ui/i18n.py`.
 
 ### Coding Style
 - Max line length 100 (wider than ruff's default 88)
@@ -215,11 +261,14 @@ with DatabaseConfig("wcmktnewkeep").engine.connect() as conn:
 ### Performance Considerations
 
 - **Caching**: Use `@st.cache_data` for volatile data with TTL tiers (600s/1800s/3600s). Use `@st.cache_resource` for immutable data (SDE lookups, no TTL)
+- **Background cache refresh**: Replica-backed caches on render paths use `refresh_mode="background"`, so a TTL expiry serves the expired entry while a worker thread recomputes it. This is safe only because TTL expiry never brings new data: a sync that changes a replica clears the caches (`refresh_market_caches()` / `invalidate_build_cost_caches()`), and the next read recomputes in the foreground. The clear is driven by `config.replica_version(alias)`, which `sync()` increments whenever a pull changes the replica: `clear_caches_for_changed_replicas()` in `pages/components/db_refresh.py` runs on every page run and covers every sync caller (`check_db()`, `read_df()` recovery, bootstrap). Session-state copies of replica data (`DoctrineService._cached_result`, doctrine_status `rendered_export_data`) store the version they were built from and rebuild on mismatch. Add background mode only to a cache that sync invalidation clears (`tests/test_cache_refresh_mode.py` enforces this). Pass a concrete `db_alias`: the worker thread has no session state, so `DatabaseConfig("wcmkt")` would resolve to the primary hub
 - **Database connections**: Use `@st.cache_resource` for database engines
 - **Cache invalidation**: Use targeted invalidation (e.g., `invalidate_market_caches()`) after sync, not global clears
 - **Connection pooling**: DatabaseConfig manages connection pooling automatically
 - **Malformed DB recovery**: Built into `BaseRepository.read_df()` and repository `_impl()` functions
 - **Lazy download generation**: Use `st.download_button(data=callable)` pattern for on-demand data generation. Pass a function reference (not the result) to defer data loading until user clicks download. See `pages/downloads.py` for examples.
+- **Keyed fragment reruns**: A control that changes only one section calls `st.rerun("<fragment key>")` from its `on_change`, so only that fragment reruns: doctrine_status `selection_panel`, market_stats `isk_chart` + `isk_table`, pricer `pricer_results`. The keyed fragment must have rendered in the last full run, or `st.rerun()` raises. Because the rest of the page does not run, the callback must update any state the fragment reads
+- **No `iterrows()` on render paths**: building a Series per row costs far more than the cached reads. In builder_helper and low_stock it was 85–90% of a filter change (about 350 ms and 790 ms; now about 43 ms and 72 ms). Use vectorized pandas, or iterate `df.to_dict("records")` when per-row Python logic is needed. Profile before adding a cache: a cache hides this cost, and it needs sync invalidation
 - **Batch API fetching for popovers**: Streamlit popover content executes on every page rerun even when closed. Avoid API calls inside popovers by batch-fetching data before render loops. See `prefetch_popover_data()` in `pages/doctrine_status.py` for the pattern.
 
 ### Data Synchronization
@@ -252,7 +301,7 @@ with DatabaseConfig("wcmktnewkeep").engine.connect() as conn:
 
 ### Current Test Coverage
 The test suite covers repositories, services, database config, i18n, parser, pricer/fit-availability, and infrastructure:
-- 725 tests + 22 subtests passing (`uv run pytest -q`)
+- 1126 tests passing (`uv run pytest -q`)
 
 ## Commit & Pull Request Guidelines
 
@@ -488,13 +537,13 @@ from state.session_state import ss_get  # ✗ state!
 ### Project Directories
 - **`domain/`**: Core business models (FitItem, FitSummary, StockStatus, ShipRole, PricedItem, MarketConfig, converters)
 - **`repositories/`**: Database access layer (BaseRepository, DoctrineRepository, MarketRepository, MarketOrdersRepository, BuildCostRepository, SDERepository)
-- **`services/`**: Business logic (DoctrineService, MarketService, BuildCostService, BuilderHelperService, JitaPriceService, PricerService, ImportHelperService, LowStockService, SelectionService, ModuleEquivalentsService, TypeResolutionService, TypeNameLocalization, categorization)
+- **`services/`**: Business logic (DoctrineService, MarketService, BuildCostService, BuilderHelperService, HitListService, BuildCalculatorService, JitaPriceService, PricerService, ImportHelperService, LowStockService, SelectionService, ModuleEquivalentsService, TypeResolutionService, TypeNameLocalization, categorization)
 - **`state/`**: Session state management (ss_get, ss_has, ss_set, ss_init, get_service, language_state, market_state)
 - **`ui/`**: UI formatting utilities, column configurations, reusable popover components, i18n translations, market selector, page chrome
 - **`pages/`**: Streamlit application pages
-- **`pages/components/`**: Extracted Streamlit rendering components (market_components, dashboard_components, db_refresh, page_chrome)
+- **`pages/components/`**: Extracted Streamlit rendering components (market_components, dashboard_components, db_refresh, page_chrome, build_inputs)
 - **`parser/`**: EFT fitting and item list parser (open source contribution)
-- **`tests/`**: pytest unit tests (725 tests, 22 subtests)
+- **`tests/`**: pytest unit tests (1126 tests)
 - **`docs/`**: Documentation
 - **`logs/`**: Application logs (git-ignored)
 - **`images/`**: UI assets

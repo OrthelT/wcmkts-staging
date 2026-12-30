@@ -41,6 +41,9 @@ DOCTRINE_FITS_COLUMNS = [
 ]
 
 
+FIT_DOCTRINE_COLUMNS = ["fit_id", "doctrine_id", "doctrine_name", "friendly_name"]
+
+
 def _empty_doctrine_fits_df() -> pd.DataFrame:
     return pd.DataFrame(columns=DOCTRINE_FITS_COLUMNS)
 
@@ -63,6 +66,7 @@ class DoctrineRepository:
     - `get_fits_by_type_id(type_id)`: Get all fits containing a specific type
     - `get_all_targets()`: Get all ship targets
     - `get_target_quantities()`: Get the active market's total doctrine demand (MAX fit_qty*ship_target) per type_id
+    - `get_fit_doctrines()`: Get every (fit_id, doctrine) pairing, not market-scoped
     - `get_target_by_fit_id(fit_id)`: Get target stock level for a specific fit
     - `get_target_by_ship_id(ship_id)`: Get target stock level for a specific ship type
     - `get_fit_name(fit_id)`: Get the display name for a fit
@@ -106,6 +110,11 @@ class DoctrineRepository:
         self._logger = logger or logging.getLogger(__name__)
         self._reader = BaseRepository(db, self._logger)
 
+    @property
+    def db_alias(self) -> str:
+        """Alias of the market database this repository reads."""
+        return self._db.alias
+
     # =========================================================================
     # Core Fit Data
     # =========================================================================
@@ -129,7 +138,11 @@ class DoctrineRepository:
     def get_all_targets(self) -> pd.DataFrame:
         return get_all_targets_with_cache(self._db.alias)
 
-    def get_target_quantities(self) -> pd.DataFrame:
+    def get_target_quantities_or_none(self) -> Optional[pd.DataFrame]:
+        """Target quantities for the active market, or None when the lookup failed.
+
+        Use this when a failed lookup must not look like a market with no targets.
+        """
         try:
             from state.market_state import get_active_market_key
             market_key = get_active_market_key()
@@ -137,9 +150,33 @@ class DoctrineRepository:
             logger.debug("state.market_state unavailable, defaulting to 'primary'")
             market_key = "primary"
         except Exception:
-            logger.error("Failed to resolve active market key — returning empty DataFrame", exc_info=True)
+            logger.error(
+                "Failed to resolve active market key — no target quantities", exc_info=True
+            )
+            return None
+        try:
+            return get_target_quantities_with_cache(self._db.alias, market_key)
+        except Exception as e:
+            logger.error(f"Failed to get doctrine target quantities: {e}")
+            return None
+
+    def get_target_quantities(self) -> pd.DataFrame:
+        """Target quantities for the active market; empty when the lookup failed."""
+        df = self.get_target_quantities_or_none()
+        if df is None:
             return pd.DataFrame(columns=["type_id", "target_qty"])
-        return get_target_quantities_with_cache(self._db.alias, market_key)
+        return df
+
+    def get_fit_doctrines(self) -> pd.DataFrame:
+        """Every (fit_id, doctrine) pairing in doctrine_fits; empty when the read failed.
+
+        Not market-scoped: join on fit_ids from get_all_fits() to scope it.
+        """
+        try:
+            return get_fit_doctrines_with_cache(self._db.alias)
+        except Exception as e:
+            logger.error(f"Failed to get fit doctrines: {e}")
+            return pd.DataFrame(columns=FIT_DOCTRINE_COLUMNS)
 
     def get_target_by_fit_id(self, fit_id: int, default: int = DEFAULT_SHIP_TARGET) -> int:
         return get_target_by_fit_id_with_cache(fit_id, default, self._db.alias)
@@ -573,7 +610,10 @@ def get_doctrine_repository() -> DoctrineRepository:
 # =============================================================================
 # Caching Functions
 # =============================================================================
-@st.cache_data(ttl=600, show_spinner="Getting all fits...")
+# Background refresh is safe here for the same reason as in market_repo: TTL
+# expiry never brings new data, and refresh_market_caches() clears every cache
+# below after a sync changes the replica.
+@st.cache_data(ttl=600, show_spinner="Getting all fits...", refresh_mode="background")
 def get_all_fits_with_cache(db_alias: str = "wcmkt", market_key: str = "primary") -> pd.DataFrame:
     """Get fit data from the doctrines table, filtered by market_flag.
 
@@ -616,7 +656,7 @@ def get_all_fits_with_cache(db_alias: str = "wcmkt", market_key: str = "primary"
         logger.error(f"Failed to get all fits: {e}")
         return pd.DataFrame()
 
-@st.cache_data(ttl=600, show_spinner="Getting fit {fit_id}...")
+@st.cache_data(ttl=600, show_spinner="Getting fit {fit_id}...", refresh_mode="background")
 def get_fit_by_id_with_cache(fit_id: int, db_alias: str = "wcmkt") -> pd.DataFrame:
     """Get all items for a specific fit."""
     logger.debug(f"Getting fit {fit_id}...with cache")
@@ -628,7 +668,7 @@ def get_fit_by_id_with_cache(fit_id: int, db_alias: str = "wcmkt") -> pd.DataFra
         logger.error(f"Failed to get fit {fit_id}: {e}")
         return pd.DataFrame()
 
-@st.cache_data(ttl=600, show_spinner="Getting all ship targets...")
+@st.cache_data(ttl=600, show_spinner="Getting all ship targets...", refresh_mode="background")
 def get_all_targets_with_cache(db_alias: str = "wcmkt") -> pd.DataFrame:
     """Get all ship targets."""
     logger.debug("Getting all ship targets...")
@@ -640,7 +680,10 @@ def get_all_targets_with_cache(db_alias: str = "wcmkt") -> pd.DataFrame:
         logger.error(f"Failed to get all targets: {e}")
         return pd.DataFrame()
 
-@st.cache_data(ttl=600, show_spinner="Getting doctrine target quantities...")
+@st.cache_data(
+    ttl=600, show_spinner="Getting doctrine target quantities...",
+    refresh_mode="background",
+)
 def get_target_quantities_with_cache(db_alias: str = "wcmkt", market_key: str = "primary") -> pd.DataFrame:
     """Total doctrine demand per type_id: MAX(fit_qty * ship_target) across the
     active market's fits that use each type. Joins doctrines to ship_targets on
@@ -652,44 +695,66 @@ def get_target_quantities_with_cache(db_alias: str = "wcmkt", market_key: str = 
     override's ``use_market_key`` contribute. Without this filter, fits flagged for
     another hub would inflate target_qty and surface as doctrine items.
 
-    Returns a DataFrame with columns: type_id, target_qty.
+    Returns a DataFrame with columns: type_id, target_qty. Raises when a read
+    fails, so the failure is not cached and callers can tell it from a market
+    with no targets (see DoctrineRepository.get_target_quantities_or_none).
     """
     logger.debug("Getting doctrine target quantities for market_key=%s...", market_key)
     reader = BaseRepository(DatabaseConfig(db_alias), logger)
-    try:
-        fits_df = reader.read_df("SELECT fit_id, market_flag FROM doctrine_fits")
-        if "market_flag" in fits_df.columns:
-            allowed_flags = [market_key, "both"]
-            override_key = get_doctrine_override(db_alias)
-            if override_key:
-                allowed_flags.append(override_key)
-            valid_fit_ids = fits_df[
-                fits_df["market_flag"].isin(allowed_flags)
-            ]["fit_id"].unique().tolist()
-        else:
-            valid_fit_ids = fits_df["fit_id"].unique().tolist()
+    fits_df = reader.read_df("SELECT fit_id, market_flag FROM doctrine_fits")
+    if "market_flag" in fits_df.columns:
+        allowed_flags = [market_key, "both"]
+        override_key = get_doctrine_override(db_alias)
+        if override_key:
+            allowed_flags.append(override_key)
+        valid_fit_ids = fits_df[
+            fits_df["market_flag"].isin(allowed_flags)
+        ]["fit_id"].unique().tolist()
+    else:
+        valid_fit_ids = fits_df["fit_id"].unique().tolist()
 
-        if not valid_fit_ids:
-            logger.warning(
-                "No valid doctrine fit_ids for market_key=%s — no target quantities", market_key
-            )
-            return pd.DataFrame(columns=["type_id", "target_qty"])
-
-        query = text(
-            """
-            SELECT d.type_id, MAX(d.fit_qty * t.ship_target) AS target_qty
-            FROM doctrines d
-            JOIN ship_targets t ON d.fit_id = t.fit_id
-            WHERE d.fit_id IN :fit_ids
-            GROUP BY d.type_id
-            """
-        ).bindparams(bindparam("fit_ids", expanding=True))
-        return reader.read_df(query, params={"fit_ids": valid_fit_ids})
-    except Exception as e:
-        logger.error(f"Failed to get doctrine target quantities: {e}")
+    if not valid_fit_ids:
+        logger.warning(
+            "No valid doctrine fit_ids for market_key=%s — no target quantities", market_key
+        )
         return pd.DataFrame(columns=["type_id", "target_qty"])
 
-@st.cache_data(ttl=600, show_spinner="Getting target for fit {fit_id}...")
+    query = text(
+        """
+        SELECT d.type_id, MAX(d.fit_qty * t.ship_target) AS target_qty
+        FROM doctrines d
+        JOIN ship_targets t ON d.fit_id = t.fit_id
+        WHERE d.fit_id IN :fit_ids
+        GROUP BY d.type_id
+        """
+    ).bindparams(bindparam("fit_ids", expanding=True))
+    return reader.read_df(query, params={"fit_ids": valid_fit_ids})
+
+@st.cache_data(ttl=600, refresh_mode="background")
+def get_fit_doctrines_with_cache(db_alias: str = "wcmkt") -> pd.DataFrame:
+    """Every (fit_id, doctrine) pairing in doctrine_fits.
+
+    A fit can belong to several doctrines, so fit_id repeats. Rows are not
+    filtered by market_flag: callers join on fit_ids that get_all_fits_with_cache
+    already scoped to the hub, which keeps one definition of that scope.
+
+    Raises when the read fails, so the failure is not cached.
+    """
+    reader = BaseRepository(DatabaseConfig(db_alias), logger)
+    query = text(
+        """
+        SELECT DISTINCT fit_id, doctrine_id, doctrine_name, friendly_name
+        FROM doctrine_fits
+        WHERE fit_id IS NOT NULL AND doctrine_id IS NOT NULL
+        """
+    )
+    return reader.read_df(query)
+
+
+@st.cache_data(
+    ttl=600, show_spinner="Getting target for fit {fit_id}...",
+    refresh_mode="background",
+)
 def get_target_by_fit_id_with_cache(fit_id: int, default: int = DEFAULT_SHIP_TARGET, db_alias: str = "wcmkt") -> int:
     """Get target stock level for a specific fit."""
     logger.debug(f"Getting target for fit {fit_id}...")
@@ -704,7 +769,10 @@ def get_target_by_fit_id_with_cache(fit_id: int, default: int = DEFAULT_SHIP_TAR
         logger.error(f"Failed to get target for fit {fit_id}: {e}")
         return default
 
-@st.cache_data(ttl=600, show_spinner="Getting target for ship {ship_id}...")
+@st.cache_data(
+    ttl=600, show_spinner="Getting target for ship {ship_id}...",
+    refresh_mode="background",
+)
 def get_target_by_ship_id_with_cache(ship_id: int, default: int = DEFAULT_SHIP_TARGET, db_alias: str = "wcmkt") -> int:
     """Get target stock level for a specific ship type."""
     logger.debug(f"Getting target for ship {ship_id}...")
@@ -731,7 +799,7 @@ def _resolve_doctrine_display_alias(db_alias: str | None = None) -> str | None:
         return None
 
 
-@st.cache_data(ttl=600)
+@st.cache_data(ttl=600, refresh_mode="background")
 def get_friendly_names_with_cache(db_alias: str = "wcmktnewkeep") -> dict[str, str]:
     """Load doctrine_name -> friendly_name mapping from the doctrine_fits table.
 
@@ -761,7 +829,7 @@ def get_doctrine_display_name(raw_name: str, db_alias: str | None = None) -> str
     return get_friendly_names_with_cache(resolved_alias).get(raw_name, raw_name)
 
 
-@st.cache_data(ttl=600, show_spinner="Getting fit name for {fit_id}...")
+@st.cache_data(ttl=600, show_spinner="Getting fit name for {fit_id}...", refresh_mode="background")
 def get_fit_name_with_cache(fit_id: int, default: str = "Unknown Fit", db_alias: str = "wcmkt") -> str:
     """Get the display name for a fit.
 

@@ -161,7 +161,7 @@ class TestGetTypesForCategory:
         result = _get_types_for_category_impl(repo, 17)
 
         assert result.empty
-        assert list(result.columns) == ["typeID", "typeName"]
+        assert list(result.columns) == ["typeID", "typeName", "groupID"]
 
     def test_returns_empty_when_read_df_raises(self):
         """repo.read_df already exhausted its own recovery ladder (sync +
@@ -172,7 +172,7 @@ class TestGetTypesForCategory:
         result = _get_types_for_category_impl(repo, 6)
 
         assert result.empty
-        assert list(result.columns) == ["typeID", "typeName"]
+        assert list(result.columns) == ["typeID", "typeName", "groupID"]
 
 
 class TestGetTypesForGroup:
@@ -247,6 +247,50 @@ class TestGetTech2TypeIds:
             result = _get_tech2_type_ids_impl(engine)
 
         assert result == [11176, 11178, 11184]
+
+
+class TestGetBuildableFlags:
+    def _sqlite_repo(self, rows):
+        """A repo whose read_df() runs the query against an in-memory sdetypes table."""
+        from sqlalchemy import create_engine, text
+
+        engine = create_engine("sqlite://")
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE sdetypes (typeID INTEGER, is_buildable INTEGER)"))
+            conn.execute(
+                text("INSERT INTO sdetypes VALUES (:type_id, :flag)"),
+                [{"type_id": type_id, "flag": flag} for type_id, flag in rows],
+            )
+
+        repo = Mock()
+        repo.read_df.side_effect = lambda query, params=None: pd.read_sql_query(
+            query, engine.connect(), params=params
+        )
+        return repo
+
+    def test_maps_each_type_id_to_its_flag(self):
+        from repositories.sde_repo import _get_buildable_flags_impl
+
+        repo = self._sqlite_repo([(2048, 1), (15681, 0)])
+
+        assert _get_buildable_flags_impl(repo) == {2048: True, 15681: False}
+
+    def test_type_with_no_flag_is_left_out(self):
+        """A NULL flag is unknown: the type must not be reported as not buildable."""
+        from repositories.sde_repo import _get_buildable_flags_impl
+
+        repo = self._sqlite_repo([(2048, 1), (34, None)])
+
+        assert _get_buildable_flags_impl(repo) == {2048: True}
+
+    def test_failed_read_raises_so_the_cache_does_not_store_it(self):
+        from repositories.sde_repo import _get_buildable_flags_impl
+
+        repo = Mock()
+        repo.read_df.side_effect = RuntimeError("no such column: is_buildable")
+
+        with pytest.raises(RuntimeError, match="is_buildable"):
+            _get_buildable_flags_impl(repo)
 
 
 class TestModuleLevelGetTypeName:

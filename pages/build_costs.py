@@ -5,7 +5,6 @@ from pages.components.db_refresh import ensure_active_market_fresh
 from ui.formatters import display_build_cost_tool_description
 from ui.i18n import translate_text
 from services import get_price_service, get_type_resolution_service
-from services.type_name_localization import get_localized_name_map
 from repositories import get_sde_repository, get_market_repository
 from repositories.build_cost_repo import get_build_cost_repository
 from services.build_cost_service import (
@@ -14,44 +13,55 @@ from services.build_cost_service import (
     get_build_cost_service,
     PRICE_SOURCE_MAP,
 )
+from pages.components.build_inputs import (
+    ensure_industry_index,
+    price_source_label,
+    order_by_jumps,
+    render_include_closed,
+    render_industry_index_timestamp,
+    render_item_picker,
+    render_location_filter,
+    structure_label,
+    render_run_inputs,
+)
 from pages.components.layout import render_legal_notice
 from logging_config import setup_logging
+from settings_service import SettingsService
 import pathlib
 
 import pandas as pd
 import streamlit as st
+from sqlalchemy.exc import SQLAlchemyError
 from millify import millify
 
 
 logger = setup_logging(__name__)
-
-PRICE_SOURCE_TRANSLATION_KEYS = {
-    "ESI Average": "build_costs.price_source_esi_average",
-    "Jita Sell": "build_costs.price_source_jita_sell",
-    "Jita Buy": "build_costs.price_source_jita_buy",
-}
-
 
 # =============================================================================
 # UI Helpers
 # =============================================================================
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def _check_image_url(url: str) -> bool:
+    """Cached HEAD check. A request error raises, so st.cache_data doesn't store it."""
+    response = requests.head(url, timeout=5)
+    return response.status_code == 200 and "image" in response.headers.get(
+        "content-type", ""
+    )
+
+
 def is_valid_image_url(url: str) -> bool:
-    """Check if the URL returns a valid image."""
+    """Check if the URL returns a valid image.
+
+    The results view calls this on every rerun, so answers from the image host
+    are cached; a transient request error is not.
+    """
     try:
-        response = requests.head(url)
-        return response.status_code == 200 and "image" in response.headers.get(
-            "content-type", ""
-        )
+        return _check_image_url(url)
     except Exception as e:
         logger.error(f"Error checking image URL {url}: {e}")
         return False
-
-
-def _get_price_source_label(price_source: str, language_code: str) -> str:
-    key = PRICE_SOURCE_TRANSLATION_KEYS.get(price_source)
-    return translate_text(language_code, key) if key else price_source
 
 
 def _format_progress_text(current: int, total: int, message: str, language_code: str) -> str:
@@ -116,6 +126,10 @@ def display_data(
     if selected_structure:
         col_order.insert(2, "comparison_cost")
         col_order.insert(3, "comparison_cost_per_unit")
+    if "other_cost_per_unit" in df.columns:
+        col_order.insert(col_order.index("total_cost_per_unit") + 1, "other_cost_per_unit")
+    if "jumps" in df.columns:
+        col_order.insert(1, "jumps")
 
     col_config = {
         "_index": st.column_config.TextColumn(
@@ -172,6 +186,17 @@ def display_data(
             translate_text(language_code, "build_costs.column_rigs"),
             help=translate_text(language_code, "build_costs.column_rigs_help"),
         ),
+        "jumps": st.column_config.NumberColumn(
+            translate_text(language_code, "build_costs.column_jumps"),
+            help=translate_text(language_code, "build_costs.column_jumps_help"),
+            width=60,
+        ),
+        "other_cost_per_unit": st.column_config.NumberColumn(
+            translate_text(language_code, "build_costs.column_other_cost"),
+            help=translate_text(language_code, "build_costs.column_other_cost_help"),
+            format="localized",
+            step=1,
+        ),
     }
 
     if selected_structure:
@@ -224,9 +249,6 @@ def initialise_session_state():
     logger.info("initialising build cost tool")
     ss_init(
         {
-            "sci_expires": None,
-            "sci_last_modified": None,
-            "etag": None,
             "cost_results": None,
             "current_job_params": None,
             "selected_item_for_display": None,
@@ -235,33 +257,65 @@ def initialise_session_state():
             "calculate_clicked": False,
             "button_label": "Calculate",
             "selected_structure": None,
-            "super": False,
         }
     )
     st.session_state.initialised = True
-
-    try:
-        check_industry_index_expiry()
-    except Exception as e:
-        logger.error(f"Error checking industry index expiry: {e}")
-
-
-def check_industry_index_expiry():
-    """Check and refresh the industry index using the service layer."""
-    service = get_build_cost_service()
-    result = service.check_and_update_industry_index(
-        expires=st.session_state.sci_expires,
-        etag=st.session_state.etag,
-    )
-    if result[0] is not None:
-        st.session_state.sci_last_modified = result[0]
-        st.session_state.sci_expires = result[1]
-        st.session_state.etag = result[2]
 
 
 # =============================================================================
 # Material Breakdown Fragment
 # =============================================================================
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _resolve_type_names_from_esi_cached(type_ids: tuple[int, ...]) -> dict[int, str]:
+    """Resolve type names via ESI, cached so fragment reruns skip the POST.
+
+    The service logs and swallows ESI errors, returning nothing; raising on an
+    empty result keeps that failure out of the cache.
+    """
+    resolved = get_type_resolution_service().resolve_type_names(list(type_ids))
+    if not resolved:
+        raise LookupError(f"ESI resolved none of {len(type_ids)} type IDs")
+    return {item["id"]: item["name"] for item in resolved}
+
+
+def _resolve_type_names_from_esi(type_ids: tuple[int, ...]) -> dict[int, str]:
+    try:
+        return _resolve_type_names_from_esi_cached(type_ids)
+    except LookupError as e:
+        logger.error(str(e))
+        return {}
+
+
+def visible_results(
+    results: dict, eligible: set[str], selected_structure: str | None
+) -> tuple[dict, str | None]:
+    """Limit stored results to structures eligible now.
+
+    The structure filters (e.g. "Show closed structures") can change after a
+    calculation. Results for structures no longer eligible are dropped, and a
+    compare structure with no result yet is returned as None.
+    """
+    shown = {name: r for name, r in results.items() if name in eligible}
+    return shown, selected_structure if selected_structure in shown else None
+
+
+MATERIAL_SELECTOR_KEY = "material_structure_selector"
+_MATERIAL_PREFERRED_KEY = "material_structure_preferred"
+
+
+def sync_material_selection(state, options: list, preferred: str | None) -> None:
+    """Point the material selector at ``preferred`` whenever ``preferred`` changes.
+
+    A keyed selectbox keeps its session-state value across reruns and ignores
+    ``index``, so the value is written to ``state`` directly. A structure the
+    user picks in the selector stays selected until ``preferred`` changes.
+    """
+    target = preferred if preferred in options else options[0]
+    if state.get(_MATERIAL_PREFERRED_KEY) != target or state.get(MATERIAL_SELECTOR_KEY) not in options:
+        state[_MATERIAL_PREFERRED_KEY] = target
+        state[MATERIAL_SELECTOR_KEY] = target
 
 
 @st.fragment()
@@ -273,15 +327,12 @@ def display_material_costs(
     language_code: str,
 ):
     """Display material costs for a selected structure with proper formatting."""
-    default_index = 0
-    if selected_structure and selected_structure in structure_names_for_materials:
-        default_index = structure_names_for_materials.index(selected_structure)
+    sync_material_selection(st.session_state, structure_names_for_materials, selected_structure)
 
     selected_structure_for_materials = st.selectbox(
         translate_text(language_code, "build_costs.material_breakdown_selector"),
         structure_names_for_materials,
-        index=default_index,
-        key="material_structure_selector",
+        key=MATERIAL_SELECTOR_KEY,
         help=translate_text(language_code, "build_costs.material_breakdown_selector_help"),
     )
 
@@ -298,20 +349,23 @@ def display_material_costs(
     materials_data = results[selected_structure_for_materials]["materials"]
 
     type_ids = [int(k) for k in materials_data.keys()]
-    type_names = get_type_resolution_service().resolve_type_names(type_ids)
-    type_names_dict = {item["id"]: item["name"] for item in type_names}
-    sde_repo = get_sde_repository()
-    localized_type_names = get_localized_name_map(type_ids, sde_repo, language_code, logger)
+    # The SDE lookup is cached and falls back to English, so ESI is only
+    # needed for type IDs the SDE does not know.
+    try:
+        type_names = get_sde_repository().get_localized_names(type_ids, language_code)
+    except SQLAlchemyError as e:
+        logger.error(f"SDE name lookup failed, falling back to ESI: {e}")
+        type_names = {}
+    missing_ids = tuple(sorted(set(type_ids) - type_names.keys()))
+    if missing_ids:
+        type_names = {**_resolve_type_names_from_esi(missing_ids), **type_names}
 
     materials_list = []
     for type_id_str, material_info in materials_data.items():
         type_id = int(type_id_str)
-        type_name = localized_type_names.get(
+        type_name = type_names.get(
             type_id,
-            type_names_dict.get(
-                type_id,
-                translate_text(language_code, "build_costs.unknown_type", type_id=type_id),
-            ),
+            translate_text(language_code, "build_costs.unknown_type", type_id=type_id),
         )
 
         materials_list.append(
@@ -453,6 +507,7 @@ def main():
         initialise_session_state()
     else:
         logger.info("Session state already initialised, skipping initialisation")
+    ensure_industry_index()
     logger.info("build cost tool initialised and awaiting user input")
 
     repo = get_build_cost_repository()
@@ -467,171 +522,66 @@ def main():
     with col2:
         st.title(translate_text(language_code, "build_costs.title"))
 
-    df = pd.read_csv("csvfiles/build_catagories.csv")
-    df = df.sort_values(by="category")
-    categories = df["category"].unique().tolist()
-    index = categories.index("Ship")
-
-    selected_category = st.sidebar.selectbox(
-        translate_text(language_code, "build_costs.category_label"),
-        categories,
-        index=index,
-        placeholder=translate_text(language_code, "build_costs.category_placeholder"),
-        help=translate_text(language_code, "build_costs.category_help"),
-    )
-    category_df = df[df["category"] == selected_category]
-    category_id = category_df["id"].values[0]
-    logger.info(f"Selected category: {selected_category} ({category_id})")
-
-    selected_group = None
-    if category_id == 40:
-        groups = ["Sovereignty Hub"]
-        selected_group = st.sidebar.selectbox(
-            translate_text(language_code, "build_costs.group_label"),
-            groups,
-            format_func=lambda group: (
-                translate_text(language_code, "build_costs.special_group_sovereignty_hub")
-                if group == "Sovereignty Hub"
-                else group
-            ),
-        )
-        group_id = 1012
-    else:
-        group_id = None
-
-    try:
-        sde_repo = get_sde_repository()
-        if group_id == 1012:
-            types_df = sde_repo.get_types_for_group(group_id)
-        else:
-            types_df = sde_repo.get_types_for_category(category_id)
-        types_df = types_df.sort_values(by="typeName")
-
-        if len(types_df) == 0:
-            st.warning(
-                translate_text(
-                    language_code,
-                    "build_costs.no_buildable_items",
-                    group_name=selected_group or selected_category,
-                )
-            )
-            logger.warning(
-                f"No types returned for category={category_id} group={group_id} "
-                "— possible missing SDE table"
-            )
-            st.stop()
-        else:
-            types_df = types_df.drop_duplicates(subset=["typeID"], keep="first")
-            type_id_options = types_df["typeID"].astype(int).tolist()
-            type_name_map = dict(zip(type_id_options, types_df["typeName"], strict=False))
-            localized_type_names = get_localized_name_map(
-                type_id_options, sde_repo, language_code, logger
-            )
-            selected_type_id = st.sidebar.selectbox(
-                translate_text(language_code, "build_costs.item_label"),
-                type_id_options,
-                format_func=lambda item_type_id: localized_type_names.get(
-                    item_type_id, type_name_map[item_type_id]
-                ),
-            )
-            selected_item = type_name_map[selected_type_id]
-            selected_item_display = localized_type_names.get(selected_type_id, selected_item)
-            type_names_list = list(type_name_map.values())
-    except Exception as e:
-        st.error(
-            translate_text(language_code, "build_costs.load_items_error", error=str(e))
-        )
-        logger.error(f"Exception loading types for group {group_id}: {e}")
-        st.stop()
-
-    # Only proceed if we have valid data
-    if (
-        "selected_item" in locals()
-        and "type_names_list" in locals()
-        and "types_df" in locals()
-    ):
-        try:
-            if selected_item not in type_names_list:
-                st.warning(
-                    translate_text(
-                        language_code,
-                        "build_costs.invalid_selected_item",
-                        item_name=selected_item,
-                    )
-                )
-                selected_item = None
-            else:
-                filtered_df = types_df[types_df["typeName"] == selected_item]
-                if len(filtered_df) == 0:
-                    st.warning(
-                        translate_text(
-                            language_code, "build_costs.item_not_found", item_name=selected_item
-                        )
-                    )
-                    selected_item = None
-                else:
-                    type_id = filtered_df["typeID"].values[0]
-        except Exception as e:
-            st.warning(translate_text(language_code, "build_costs.invalid_item", error=str(e)))
-            logger.error(f"Exception selecting item: {e}")
-            selected_item = None
-    else:
-        selected_item = None
-        selected_item_display = None
-        type_id = None
-
-    if "type_id" not in locals() or type_id is None:
-        st.warning(
-            translate_text(
-                language_code,
-                "build_costs.select_valid_item",
-                item_name=selected_item if "selected_item" in locals() else "None",
-            )
-        )
-        st.stop()
-
-    runs = st.sidebar.number_input(
-        translate_text(language_code, "build_costs.runs_label"),
-        min_value=1,
-        max_value=100000,
-        value=1,
-    )
-    me = st.sidebar.number_input(
-        translate_text(language_code, "build_costs.me_label"), min_value=0, max_value=10, value=0
-    )
-    te = st.sidebar.number_input(
-        translate_text(language_code, "build_costs.te_label"), min_value=0, max_value=20, value=0
-    )
+    item = render_item_picker(language_code)
+    type_id, group_id = item.type_id, item.group_id
+    selected_item, selected_item_display = item.name, item.display_name
+    runs, me, te = render_run_inputs(language_code)
 
     st.sidebar.divider()
 
     price_source = st.sidebar.selectbox(
         translate_text(language_code, "build_costs.material_price_source_label"),
         list(PRICE_SOURCE_MAP.keys()),
-        format_func=lambda source: _get_price_source_label(source, language_code),
+        format_func=lambda source: price_source_label(source, language_code),
         help=translate_text(language_code, "build_costs.material_price_source_help"),
     )
     price_source_id = PRICE_SOURCE_MAP[price_source]
-    st.session_state.price_source_name = _get_price_source_label(price_source, language_code)
+    st.session_state.price_source_name = price_source_label(price_source, language_code)
     st.session_state.price_source = price_source_id
     logger.info(f"Selected price source: {price_source} ({price_source_id})")
+
+    # Applied when results are shown, so changing it needs no recalculation.
+    other_cost_per_unit = st.sidebar.number_input(
+        translate_text(language_code, "build_costs.other_cost_label"),
+        min_value=0.0,
+        value=0.0,
+        step=100_000.0,
+        format="%.0f",
+        help=translate_text(language_code, "build_costs.other_cost_help"),
+    )
 
     url = f"https://images.evetech.net/types/{type_id}/render?size=256"
     alt_url = f"https://images.evetech.net/types/{type_id}/icon"
 
-    # Handle super-mode toggling
-    is_super = BuildCostService.is_super_group(group_id)
-    if is_super != st.session_state.super:
-        st.session_state.super = is_super
-        repo.invalidate_structure_caches()
+    st.sidebar.divider()
+    # Above the location filter: it decides which systems the filter offers.
+    include_closed = render_include_closed(language_code)
+    location = render_location_filter(language_code, include_closed)
 
-    all_structures = repo.get_all_structures(is_super=st.session_state.super)
-    structure_names = sorted([structure.structure for structure in all_structures])
+    all_structures = service.get_structures(
+        group_id, include_closed=include_closed, in_systems=location.in_systems
+    )
+    # Nearest first when a system is chosen, and the label then carries the distance.
+    structure_labels = {
+        s.structure: structure_label(s, location.jumps)
+        for s in order_by_jumps(all_structures, location.jumps)
+    }
+    if location.jumps is not None:
+        st.sidebar.caption(
+            translate_text(
+                language_code,
+                "build_costs.structures_in_range",
+                count=len(all_structures),
+                jumps=location.max_jumps,
+                system=location.origin_name,
+            )
+        )
 
     selected_structure = st.sidebar.selectbox(
         translate_text(language_code, "build_costs.structure_compare_label"),
-        structure_names,
+        list(structure_labels),
         index=None,
+        format_func=lambda name: structure_labels.get(name, name),
         placeholder=translate_text(language_code, "build_costs.structure_compare_placeholder"),
         help=translate_text(language_code, "build_costs.structure_compare_help"),
     )
@@ -644,6 +594,9 @@ def main():
         "me": me,
         "te": te,
         "price_source": st.session_state.price_source,
+        "include_closed": include_closed,
+        "near_system": location.origin_id,
+        "max_jumps": location.max_jumps,
     }
     logger.info(f"Current job params: {current_job_params}")
 
@@ -668,11 +621,7 @@ def main():
         st.session_state.calculate_clicked = True
         st.session_state.selected_item_for_display = selected_item
 
-    if st.session_state.sci_last_modified:
-        st.sidebar.markdown("---")
-        st.sidebar.markdown(
-            f"*{translate_text(language_code, 'build_costs.industry_indexes_last_updated', timestamp=st.session_state.sci_last_modified.strftime('%Y-%m-%d %H:%M:%S UTC'))}*"
-        )
+    render_industry_index_timestamp(language_code)
 
     if st.session_state.calculate_clicked:
         logger.info("Calculate button clicked, calculating")
@@ -686,6 +635,8 @@ def main():
             me=me,
             te=te,
             material_prices=st.session_state.price_source,
+            include_closed=include_closed,
+            in_systems=location.in_systems,
         )
         logger.info("=" * 80)
 
@@ -714,27 +665,46 @@ def main():
         st.session_state.selected_item_for_display = selected_item
         st.rerun()
 
+    results, compare_structure = {}, None
+    if st.session_state.cost_results is not None:
+        results, compare_structure = visible_results(
+            st.session_state.cost_results,
+            {s.structure for s in all_structures},
+            selected_structure,
+        )
+
     # Display results if available
-    if (
-        st.session_state.cost_results is not None
-        and st.session_state.selected_item_for_display == selected_item
-    ):
+    if results and st.session_state.selected_item_for_display == selected_item:
+        if selected_structure and compare_structure is None:
+            st.info(
+                translate_text(
+                    language_code,
+                    "build_costs.recalculate_for_structure",
+                    structure=selected_structure,
+                )
+            )
         vale_price = get_market_repository().get_local_price(type_id)
-        jita_price = get_price_service().get_jita_price(type_id).sell_price
+        jita_price = get_price_service().get_jita_prices(type_id).sell_price
         if jita_price:
             jita_price = float(jita_price)
         if vale_price:
             vale_price = float(vale_price)
 
-        results = st.session_state.cost_results
-        selected_item_display = selected_item_display or selected_item
-
         build_cost_df = pd.DataFrame.from_dict(results, orient="index")
+        if other_cost_per_unit:
+            build_cost_df["other_cost_per_unit"] = other_cost_per_unit
+            build_cost_df["total_cost_per_unit"] += other_cost_per_unit
+            build_cost_df["total_cost"] += other_cost_per_unit * build_cost_df["units"]
+        if location.jumps is not None:
+            system_ids = {s.structure: s.system_id for s in all_structures}
+            build_cost_df["jumps"] = build_cost_df.index.map(
+                lambda name: location.jumps[system_ids[name]]
+            )
 
+        # Structures without rigs are absent from structure_rigs.
         structure_rigs = repo.get_structure_rigs()
-        build_cost_df["structure_rigs"] = build_cost_df.index.map(structure_rigs)
-        build_cost_df["structure_rigs"] = build_cost_df["structure_rigs"].apply(
-            lambda x: ", ".join(x)
+        build_cost_df["structure_rigs"] = build_cost_df.index.map(
+            lambda name: ", ".join(structure_rigs.get(name, []))
         )
 
         build_cost_df = build_cost_df.sort_values(by="total_cost", ascending=True)
@@ -751,6 +721,22 @@ def main():
             material_cost / build_cost_df.loc[low_cost_structure, "units"]
         )
         job_cost_per_unit = job_cost / build_cost_df.loc[low_cost_structure, "units"]
+
+        def cost_breakdown(materials: float, job: float, other: float) -> str:
+            """The parts of a cost metric; other costs are listed only when set."""
+            text = translate_text(
+                language_code,
+                "build_costs.materials_job_cost",
+                materials=millify(materials, precision=2),
+                job_cost=millify(job, precision=2),
+            )
+            if other:
+                text += translate_text(
+                    language_code,
+                    "build_costs.other_cost_part",
+                    other=millify(other, precision=2),
+                )
+            return text
 
         col1, col2 = st.columns([0.2, 0.8])
         with col1:
@@ -773,7 +759,7 @@ def main():
                     runs=runs,
                     me=me,
                     te=te,
-                    price_source=_get_price_source_label(price_source, language_code),
+                    price_source=price_source_label(price_source, language_code),
                     type_id=type_id,
                 )
             )
@@ -796,30 +782,22 @@ def main():
                         structure=low_cost_structure,
                     ),
                 )
-                st.markdown(
-                    translate_text(
-                        language_code,
-                        "build_costs.materials_job_cost",
-                        materials=millify(material_cost_per_unit, precision=2),
-                        job_cost=millify(job_cost_per_unit, precision=2),
-                    )
-                )
+                st.markdown(cost_breakdown(
+                    material_cost_per_unit, job_cost_per_unit, other_cost_per_unit
+                ))
             with col2:
                 st.metric(
                     label=translate_text(language_code, "build_costs.metric_total_build_cost"),
                     value=f"{millify(total_cost, precision=2)} ISK",
                 )
-                st.markdown(
-                    translate_text(
-                        language_code,
-                        "build_costs.materials_job_cost",
-                        materials=millify(material_cost, precision=2),
-                        job_cost=millify(job_cost, precision=2),
-                    )
-                )
+                st.markdown(cost_breakdown(
+                    material_cost,
+                    job_cost,
+                    other_cost_per_unit * units,
+                ))
 
             display_df, col_config, col_order = display_data(
-            build_cost_df, language_code, selected_structure
+            build_cost_df, language_code, compare_structure
             )
 
         if vale_price:
@@ -867,15 +845,20 @@ def main():
             column_order=col_order,
             width="stretch",
         )
-        if st.session_state.super:
+        if BuildCostService.is_super_group(group_id):
             st.markdown(translate_text(language_code, "build_costs.super_note"), unsafe_allow_html=True)
 
         st.subheader(translate_text(language_code, "build_costs.material_breakdown"))
-        results = st.session_state.cost_results
         structure_names_for_materials = sorted(list(results.keys()))
+        # Without a compare structure, prefer the configured default over the
+        # alphabetically first structure.
+        default_id = SettingsService().default_material_structure_id
+        default_structure = next(
+            (s.structure for s in all_structures if s.structure_id == default_id), None
+        )
         display_material_costs(
             results,
-            selected_structure,
+            compare_structure or default_structure,
             structure_names_for_materials,
             selected_item_display,
             language_code,

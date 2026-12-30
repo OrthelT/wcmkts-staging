@@ -120,8 +120,90 @@ class SettingsService:
         return float(self.settings.get("import_helper", {}).get("default_shipping_cost", 445))
 
     @property
+    def pricer_above_jita_pct(self) -> float:
+        return float(self.settings.get("pricer", {}).get("above_jita_pct", 120))
+
+    @property
+    def pricer_stock_bands(self) -> tuple[float, float]:
+        """Critical cutoff and inclusive healthy minimum for Pricer stock."""
+        config = self.settings.get("pricer", {})
+        critical = float(config.get("stock_critical_pct", 20))
+        lower = float(config.get("stock_healthy_min_pct", 80))
+        if not 0 <= critical < lower < float("inf"):
+            raise ValueError("Pricer stock bands must satisfy 0 <= critical < healthy min")
+        return critical, lower
+
+    @property
+    def pricer_stock_colors(self) -> dict[str, str]:
+        """Cell background colour per stock band (``[pricer.stock_colors]``)."""
+        return dict(self.settings["pricer"]["stock_colors"])
+
+    @property
+    def pricer_stock_icons(self) -> dict[str, str]:
+        """Icon per stock band (``[pricer.stock_icons]``), used in help text."""
+        return dict(self.settings["pricer"]["stock_icons"])
+
+    @property
+    def pricer_fuzzwork_timeout_seconds(self) -> float:
+        return float(self.settings.get("pricer", {}).get("fuzzwork_timeout_seconds", 5))
+
+    @property
+    def hit_list_coverage_days(self) -> tuple[tuple[int, ...], int]:
+        """Hit List coverage-day options and the default option (``[hit_list]``)."""
+        config = self.settings.get("hit_list", {})
+        options = tuple(int(days) for days in config.get("coverage_day_options", [7, 14, 30]))
+        default = int(config.get("default_coverage_days", 14))
+        if not options or min(options) <= 0 or default not in options:
+            raise ValueError(
+                "[hit_list] coverage_day_options must be positive and include "
+                "default_coverage_days"
+            )
+        return options, default
+
+    @property
+    def default_material_structure_id(self) -> int | None:
+        value = self.settings.get("build_costs", {}).get("default_material_structure_id")
+        return int(value) if value is not None else None
+
+    @property
+    def no_capital_structure_ids(self) -> frozenset[int]:
+        ids = self.settings.get("build_costs", {}).get("no_capital_structure_ids", [])
+        return frozenset(int(i) for i in ids)
+
+    @property
+    def default_max_jumps(self) -> int:
+        """Default jump range for the build-tool location filter."""
+        return int(self.settings.get("build_costs", {}).get("default_max_jumps", 5))
+
+    @property
+    def build_calculator_component_efficiency(self) -> tuple[int, int]:
+        """Default (ME, TE) for component blueprints (``[build_calculator]``)."""
+        config = self.settings.get("build_calculator", {})
+        return int(config.get("component_me", 10)), int(config.get("component_te", 20))
+
+    @property
+    def build_calculator_tax_pct(self) -> dict[str, float]:
+        """Default selling costs in percent: sales_tax, local_broker_fee, jita_broker_fee."""
+        config = self.settings.get("build_calculator", {})
+        return {
+            "sales_tax": float(config.get("sales_tax_pct", 3.37)),
+            "local_broker_fee": float(config.get("local_broker_fee_pct", 1.0)),
+            "jita_broker_fee": float(config.get("jita_broker_fee_pct", 1.5)),
+        }
+
+    @property
+    def build_calculator_invention_skill_level(self) -> int:
+        """Level (0-5) assumed for every invention skill (``[build_calculator]``)."""
+        level = int(self.settings.get("build_calculator", {}).get("invention_skill_level", 4))
+        return min(max(level, 0), 5)
+
+    @property
     def default_language(self) -> str:
         return self.settings.get("i18n", {}).get("default_language", "en")
+
+    @property
+    def show_sde_version(self) -> bool:
+        return bool(self.settings.get("ui", {}).get("show_sde_version", False))
 
     @property
     def eve_sso_client_id(self) -> str:

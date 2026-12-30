@@ -8,12 +8,13 @@ fetching, industry index management. No Streamlit imports.
 import asyncio
 import datetime
 from dataclasses import dataclass
-from typing import Protocol, Optional
+from typing import Iterable, Protocol, Optional
 
 import httpx
 import pandas as pd
 import requests
 
+from domain.build_plan import Invention
 from logging_config import setup_logging
 
 logger = setup_logging(__name__, log_file="build_cost_service.log")
@@ -30,6 +31,9 @@ PRICE_SOURCE_MAP = {
 }
 
 SUPER_GROUP_IDS = [30, 659]
+# Groups built on the Capital Shipyard assembly line (SDE industryAssemblyLines
+# 176), other than supers. A Supercapital Shipyard also runs that line.
+CAPITAL_GROUP_IDS = [485, 547, 883, 1538, 4594, 5120]
 
 API_TIMEOUT = 20.0
 MAX_CONCURRENCY = 6
@@ -47,6 +51,40 @@ ESI_USER_AGENT = (
 # =============================================================================
 # Protocol
 # =============================================================================
+
+# Cost API skill parameters that set the invention chance: the encryption
+# methods and the datacore sciences. A wrong name is rejected with HTTP 400.
+INVENTION_SKILL_PARAMS = (
+    *(
+        f"{faction}_encryption_methods"
+        for faction in (
+            "amarr", "caldari", "gallente", "minmatar", "sleeper", "triglavian", "upwell"
+        )
+    ),
+    *(
+        f"{faction}_starship_engineering"
+        for faction in ("amarr", "caldari", "gallente", "minmatar", "upwell")
+    ),
+    "electromagnetic_physics",
+    "electronic_engineering",
+    "graviton_physics",
+    "high_energy_physics",
+    "hydromagnetic_physics",
+    "laser_physics",
+    "mechanical_engineering",
+    "molecular_engineering",
+    "nanite_engineering",
+    "nuclear_physics",
+    "plasma_physics",
+    "quantum_physics",
+    "rocket_science",
+    "triglavian_quantum_engineering",
+    *(
+        f"{kind}_subsystem_technology"
+        for kind in ("core", "defensive", "offensive", "propulsion")
+    ),
+)
+
 
 class ProgressCallback(Protocol):
     def __call__(self, current: int, total: int, message: str) -> None: ...
@@ -70,13 +108,16 @@ class BuildCostJob:
     runs: int
     me: int
     te: int
-    security: str = "NULL_SEC"
     system_cost_bonus: float = 0.0
     material_prices: str = "ESI_AVG"
+    include_closed: bool = False
+    # Limit the comparison to structures in these systems; None means all.
+    in_systems: Optional[frozenset[int]] = None
 
     @property
     def is_super(self) -> bool:
         return self.group_id in SUPER_GROUP_IDS
+
 
 
 # =============================================================================
@@ -88,10 +129,68 @@ class BuildCostService:
 
     Args:
         repo: BuildCostRepository instance for data access.
+        no_capital_structure_ids: Structures left out of standard capital
+            builds (settings.toml ``[build_costs].no_capital_structure_ids``).
     """
 
-    def __init__(self, repo):
+    def __init__(self, repo, no_capital_structure_ids: Iterable[int] = ()):
         self._repo = repo
+        self._no_capital_structure_ids = frozenset(no_capital_structure_ids)
+
+    def get_structures(
+        self,
+        group_id: int,
+        include_closed: bool = False,
+        in_systems: Optional[frozenset[int]] = None,
+    ) -> list:
+        """Structures that can build items in ``group_id``.
+
+        Filters on the required service-module flags, then drops
+        ``no_capital_structure_ids`` for standard capital groups. When
+        ``in_systems`` is given, only structures in those systems are returned.
+        """
+        structures = self._repo.get_all_structures(
+            self.module_flags_for_group(group_id), include_closed=include_closed
+        )
+        if group_id in CAPITAL_GROUP_IDS:
+            structures = [
+                s for s in structures
+                if s.structure_id not in self._no_capital_structure_ids
+            ]
+        return self._in_systems(structures, in_systems)
+
+    def get_component_structures(
+        self, include_closed: bool = False, in_systems: Optional[frozenset[int]] = None
+    ) -> list:
+        """Structures with a manufacturing plant, for component and other standard jobs."""
+        return self._in_systems(
+            self._repo.get_all_structures(
+                ("has_manufacturing_plant",), include_closed=include_closed
+            ),
+            in_systems,
+        )
+
+    def get_reaction_structures(
+        self, include_closed: bool = False, in_systems: Optional[frozenset[int]] = None
+    ) -> list:
+        """Structures that can run reactions (refineries).
+
+        The structures table has no reactor flag, so a refinery without a
+        reactor module is still listed.
+        """
+        return self._in_systems(
+            self._repo.get_reaction_structures(include_closed=include_closed), in_systems
+        )
+
+    def get_structure_system_ids(self, include_closed: bool = False) -> frozenset[int]:
+        """Systems that hold a structure of any kind (no service-module filter)."""
+        return frozenset(self._repo.get_structure_system_ids(include_closed=include_closed))
+
+    @staticmethod
+    def _in_systems(structures: list, in_systems: Optional[frozenset[int]]) -> list:
+        if in_systems is None:
+            return structures
+        return [s for s in structures if s.system_id in in_systems]
 
     # -----------------------------------------------------------------
     # URL Construction
@@ -103,38 +202,136 @@ class BuildCostService:
         Returns:
             List of (url, structure_name, structure_type) tuples.
         """
-        structures = self._repo.get_all_structures(is_super=job.is_super)
-        valid_rigs = self._repo.get_valid_rigs()
+        structures = self.get_structures(
+            job.group_id, include_closed=job.include_closed, in_systems=job.in_systems
+        )
+        rig_ids = self._repo.get_structure_rig_ids()
         urls = []
 
         for structure in structures:
-            url = self._construct_url(job, structure, valid_rigs)
+            url = self.cost_url(
+                job.item_id,
+                job.runs,
+                job.me,
+                job.te,
+                structure,
+                rig_ids.get(structure.structure_id, []),
+                material_prices=job.material_prices,
+                system_cost_bonus=job.system_cost_bonus,
+            )
             urls.append((url, structure.structure, structure.structure_type))
 
         return urls
 
-    def _construct_url(self, job: BuildCostJob, structure, valid_rigs: dict[str, int]) -> str:
-        """Construct a single EverRef API URL for a structure."""
-        rigs = [structure.rig_1, structure.rig_2, structure.rig_3]
-        clean_rigs = [rig for rig in rigs if rig != "0" and rig is not None]
-        clean_rigs = [rig for rig in clean_rigs if rig in valid_rigs]
-        clean_rig_ids = [valid_rigs[rig] for rig in clean_rigs]
+    def cost_url(
+        self,
+        product_id: int,
+        runs: int,
+        me: int,
+        te: int,
+        structure,
+        rig_ids: Iterable[int],
+        *,
+        activity: str = "manufacturing",
+        material_prices: str = "ESI_AVG",
+        system_cost_bonus: float = 0.0,
+        invention: Optional[Invention] = None,
+    ) -> str:
+        """Construct an EverRef cost URL for one job in ``structure``.
 
-        system_cost_index = self._repo.get_manufacturing_cost_index(structure.system_id)
-        tax = structure.tax
-
-        formatted_rigs = "".join(f"&rig_id={rig_id}" for rig_id in clean_rig_ids)
-        url = (
+        ``rig_ids`` are the structure's rigs (``get_structure_rig_ids()``).
+        ``activity`` is "manufacturing" or "reaction" and selects the cost
+        index sent. ``system_id`` lets the API resolve the system's security
+        class, which scales rig bonuses, and the invention cost index, which
+        the app does not send. ``invention`` sets the skill level and the
+        decryptor of the response's invention estimate; it does not change
+        the job itself. Raises ValueError when the system has no cost index
+        for the activity.
+        """
+        system_cost_index = self._repo.get_cost_index(structure.system_id, activity)
+        formatted_rigs = "".join(f"&rig_id={rig_id}" for rig_id in rig_ids)
+        return (
             f"https://api.everef.net/v1/industry/cost?"
-            f"product_id={job.item_id}&runs={job.runs}&me={job.me}&te={job.te}"
+            f"product_id={product_id}&runs={runs}&me={me}&te={te}"
             f"&structure_type_id={structure.structure_type_id}"
-            f"&security={job.security}{formatted_rigs}"
-            f"&system_cost_bonus={job.system_cost_bonus}"
-            f"&manufacturing_cost={system_cost_index}"
-            f"&facility_tax={tax}"
-            f"&material_prices={job.material_prices}"
+            f"&system_id={structure.system_id}{formatted_rigs}"
+            f"&system_cost_bonus={system_cost_bonus}"
+            f"&{activity}_cost={system_cost_index}"
+            f"&facility_tax={structure.tax}"
+            f"&material_prices={material_prices}"
+            f"{self.invention_params(invention)}"
         )
-        return url
+
+    @staticmethod
+    def invention_params(invention: Optional[Invention]) -> str:
+        """Query-string suffix for an invention estimate; empty when ``invention`` is None.
+
+        Every skill in INVENTION_SKILL_PARAMS is sent at the same level: the
+        API uses the ones the blueprint needs.
+        """
+        if invention is None:
+            return ""
+        params = "".join(f"&{skill}={invention.skill_level}" for skill in INVENTION_SKILL_PARAMS)
+        if invention.decryptor_id is not None:
+            params += f"&decryptor_id={invention.decryptor_id}"
+        return params
+
+    def invention_url(self, product_id: int, invention: Invention) -> str:
+        """A cost URL with no structure, for reading the invented blueprint copy.
+
+        The copy's ME, TE and runs depend on the decryptor alone.
+        """
+        return (
+            f"https://api.everef.net/v1/industry/cost?product_id={product_id}&runs=1"
+            f"{self.invention_params(invention)}"
+        )
+
+    # -----------------------------------------------------------------
+    # HTTP
+    # -----------------------------------------------------------------
+
+    @staticmethod
+    def http_client() -> httpx.AsyncClient:
+        """Async client for the cost API. Use as ``async with``."""
+        limits = httpx.Limits(
+            max_connections=MAX_CONCURRENCY,
+            max_keepalive_connections=MAX_CONCURRENCY,
+        )
+        return httpx.AsyncClient(http2=True, limits=limits, headers={"User-Agent": USER_AGENT})
+
+    @staticmethod
+    async def fetch_cost(
+        client: httpx.AsyncClient, url: str, activity: str, product_id: int
+    ) -> tuple[dict | None, str | None]:
+        """Fetch one job's cost response: ``(response, None)`` or ``(None, error)``.
+
+        A response is returned only when it holds the job's block, at
+        ``response[activity][str(product_id)]``.
+        """
+        try:
+            r = await client.get(url, timeout=API_TIMEOUT)
+            if r.status_code == 400:
+                # The API explains a rejected request in the body.
+                return None, str(r.json().get("message", r.text))
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:
+            return None, str(e) or type(e).__name__
+        if str(product_id) not in data.get(activity, {}):
+            return None, f"No {activity} data found for {product_id}"
+        return data, None
+
+    def structure_rig_ids(self) -> dict[int, list[int]]:
+        """Rig type IDs per structure ID, for ``cost_url``."""
+        return self._repo.get_structure_rig_ids()
+
+    def can_build(self, structure, group_id: int) -> bool:
+        """Whether ``structure`` can manufacture items in ``group_id``."""
+        if group_id in CAPITAL_GROUP_IDS and (
+            structure.structure_id in self._no_capital_structure_ids
+        ):
+            return False
+        return any(getattr(structure, flag) for flag in self.module_flags_for_group(group_id))
 
     # -----------------------------------------------------------------
     # Cost Fetching
@@ -173,21 +370,18 @@ class BuildCostService:
         total = len(urls)
 
         semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
-        limits = httpx.Limits(
-            max_connections=MAX_CONCURRENCY,
-            max_keepalive_connections=MAX_CONCURRENCY,
-        )
-        headers = {"User-Agent": USER_AGENT}
 
         async def fetch_with_semaphore(client, url, sname, stype):
             async with semaphore:
-                return await self._fetch_one(client, url, sname, stype, job)
+                data, error = await self.fetch_cost(client, url, "manufacturing", job.item_id)
+            if data is None:
+                return sname, None, error
+            block = data["manufacturing"][str(job.item_id)]
+            return sname, self._parse_cost_result(block, stype), None
 
         progress_callback(0, total, f"Fetching data from {total} structures...")
 
-        async with httpx.AsyncClient(
-            http2=True, limits=limits, headers=headers
-        ) as client:
+        async with self.http_client() as client:
             tasks = [
                 fetch_with_semaphore(client, url, sname, stype)
                 for url, sname, stype in urls
@@ -218,27 +412,6 @@ class BuildCostService:
         logger.info("=" * 80)
 
         return results, status_log
-
-    async def _fetch_one(
-        self,
-        client: httpx.AsyncClient,
-        url: str,
-        structure_name: str,
-        structure_type: str,
-        job: BuildCostJob,
-    ) -> tuple[str, dict | None, str | None]:
-        """Fetch a single structure's cost data."""
-        try:
-            r = await client.get(url, timeout=API_TIMEOUT)
-            r.raise_for_status()
-            data = r.json()
-            try:
-                data2 = data["manufacturing"][str(job.item_id)]
-            except KeyError:
-                return structure_name, None, f"No data found for {job.item_id}"
-            return structure_name, self._parse_cost_result(data2, structure_type), None
-        except Exception as e:
-            return structure_name, None, str(e)
 
     @staticmethod
     def _parse_cost_result(data2: dict, structure_type: str) -> dict:
@@ -307,7 +480,7 @@ class BuildCostService:
         if etag:
             headers["If-None-Match"] = etag
 
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=API_TIMEOUT)
         logger.debug(f"ESI status: {response.status_code}")
 
         new_etag = response.headers.get("ETag")
@@ -369,6 +542,18 @@ class BuildCostService:
         """Check if a group_id is a supercapital group."""
         return group_id in SUPER_GROUP_IDS
 
+    @staticmethod
+    def module_flags_for_group(group_id: int) -> tuple[str, ...]:
+        """Return the structures flag columns that can build ``group_id``.
+
+        A structure qualifies when any returned flag is set.
+        """
+        if group_id in SUPER_GROUP_IDS:
+            return ("has_supercapital_shipyard",)
+        if group_id in CAPITAL_GROUP_IDS:
+            return ("has_capital_shipyard", "has_supercapital_shipyard")
+        return ("has_manufacturing_plant",)
+
 
 # =============================================================================
 # Factory Function
@@ -382,8 +567,12 @@ def get_build_cost_service() -> BuildCostService:
     """
     def _create() -> BuildCostService:
         from repositories.build_cost_repo import get_build_cost_repository
+        from settings_service import SettingsService
+
         repo = get_build_cost_repository()
-        return BuildCostService(repo)
+        return BuildCostService(
+            repo, no_capital_structure_ids=SettingsService().no_capital_structure_ids
+        )
 
     try:
         from state import get_service

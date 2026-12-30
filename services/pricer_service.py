@@ -15,13 +15,14 @@ Data Flow:
 from typing import Optional
 import logging
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from config import DatabaseConfig
 from domain.pricer import (
     FitAvailabilitySummary,
     InputFormat,
     ItemAvailability,
+    ParsedInput,
     ParsedItem,
     PricedItem,
     PricerResult,
@@ -31,6 +32,8 @@ from services.parser_utils import (
     parse_input,
     RawParsedItem,
 )
+from repositories.base import BaseRepository
+from repositories.doctrine_repo import DoctrineRepository
 from repositories.market_orders_repo import MarketOrdersRepository, get_market_orders_repository
 from logging_config import setup_logging
 import streamlit as st
@@ -73,16 +76,41 @@ class SDELookupService:
 
         Returns:
             Dict with typeID, typeName, groupName, categoryName, volume
+            (repackaged volume when the type has one, since market items trade repackaged)
             or None if not found
         """
+        result = self._resolve_name(type_name)
+        if result is not None:
+            return result
+
+        # Handle truncated leading ', which is commonly treated by spreadsheets as store as text 
+        # and dropped when copy pasted from Excel/Google Sheets. 
+        name = type_name.strip()
+        if "'" in name and not name.startswith("'"):
+            self._logger.debug(f"No SDE match for {name!r}; retrying with a leading quote")
+            result = self._resolve_name(f"'{name}")
+            if result is not None:
+                self._logger.debug(
+                    f"Resolved {name!r} to {result['type_name']!r} "
+                    f"(type_id {result['type_id']}) by restoring its leading quote"
+                )
+            else:
+                self._logger.debug(f"No SDE match for {name!r} with a leading quote either")
+            return result
+        return None
+
+    def _resolve_name(self, type_name: str) -> Optional[dict]:
+        """Exact (English, then localized) lookup, falling back to a prefix match."""
         query = """
-            SELECT typeID, typeName, groupName, categoryName, volume
+            SELECT typeID, typeName, groupName, categoryName,
+                   COALESCE(repackagedVolume, volume) AS volume
             FROM sdetypes
             WHERE typeName = :type_name COLLATE NOCASE
             LIMIT 1
         """
         localized_query = """
-            SELECT s.typeID, s.typeName, s.groupName, s.categoryName, s.volume
+            SELECT s.typeID, s.typeName, s.groupName, s.categoryName,
+                   COALESCE(s.repackagedVolume, s.volume) AS volume
             FROM localizations l
             JOIN sdetypes s ON s.typeID = l.type_id
             WHERE l.type_name = :type_name COLLATE NOCASE
@@ -113,14 +141,16 @@ class SDELookupService:
         """Attempt fuzzy matching for item name."""
         # Try with wildcards
         query = """
-            SELECT typeID, typeName, groupName, categoryName, volume
+            SELECT typeID, typeName, groupName, categoryName,
+                   COALESCE(repackagedVolume, volume) AS volume
             FROM sdetypes
             WHERE typeName LIKE :pattern COLLATE NOCASE
             ORDER BY LENGTH(typeName)
             LIMIT 1
         """
         localized_query = """
-            SELECT s.typeID, s.typeName, s.groupName, s.categoryName, s.volume
+            SELECT s.typeID, s.typeName, s.groupName, s.categoryName,
+                   COALESCE(s.repackagedVolume, s.volume) AS volume
             FROM localizations l
             JOIN sdetypes s ON s.typeID = l.type_id
             WHERE l.type_name LIKE :pattern COLLATE NOCASE
@@ -175,13 +205,15 @@ class PricerService:
         mkt_db: DatabaseConfig,
         market_repo: MarketOrdersRepository,
         price_service: JitaPriceService,
-        logger_instance: Optional[logging.Logger] = None
+        logger_instance: Optional[logging.Logger] = None,
+        doctrine_repo: Optional[DoctrineRepository] = None,
     ):
         self._sde_lookup = SDELookupService(sde_db, logger_instance)
         self._sde_db = sde_db
         self._mkt_db = mkt_db
         self._market_repo = market_repo
         self._price_service = price_service
+        self._doctrine_repo = doctrine_repo
         self._logger = logger_instance or logger
 
     @classmethod
@@ -194,7 +226,7 @@ class PricerService:
             janice_api_key: Janice API key for Jita price fallback.
                 If None, attempts to read from st.secrets.
         """
-        from settings_service import resolve_db_alias
+        from settings_service import SettingsService, resolve_db_alias
         db_alias = resolve_db_alias(db_alias)
 
         sde_db = DatabaseConfig("sde")
@@ -212,9 +244,14 @@ class PricerService:
         price_service = get_price_service(
             db_alias=db_alias,
             janice_api_key=janice_key,
+            allow_api_fallback=True,
+            api_timeout=SettingsService().pricer_fuzzwork_timeout_seconds,
         )
 
-        return cls(sde_db, mkt_db, market_repo, price_service)
+        return cls(
+            sde_db, mkt_db, market_repo, price_service,
+            doctrine_repo=DoctrineRepository(mkt_db),
+        )
 
     def get_market_stats(self, type_ids: list[int]) -> dict[int, dict]:
         """
@@ -257,6 +294,25 @@ class PricerService:
         except Exception as e:
             self._logger.error(f"Error fetching market stats: {e}")
             return {}
+
+    def get_market_type_ids(self, type_ids: list[int]) -> Optional[set[int]]:
+        """
+        Return the type_ids that have a market group, so can have a Jita price.
+
+        Returns None when the SDE lookup fails; the caller then prices every id.
+        """
+        if not type_ids:
+            return set()
+        query = text(
+            "SELECT typeID FROM invTypes "
+            "WHERE typeID IN :ids AND marketGroupID IS NOT NULL"
+        ).bindparams(bindparam("ids", expanding=True))
+        try:
+            df = BaseRepository(self._sde_db).read_df(query, params={"ids": list(type_ids)})
+        except Exception as e:
+            self._logger.error(f"Market group lookup failed: {e}")
+            return None
+        return set(df["typeID"].astype(int))
 
     def get_doctrine_info(self, type_ids: list[int]) -> dict[int, dict]:
         """
@@ -306,6 +362,21 @@ class PricerService:
             self._logger.error(f"Error fetching doctrine info: {e}")
             return {tid: {'is_doctrine': False, 'ships': []} for tid in type_ids}
 
+    def get_target_quantities(self) -> Optional[dict[int, int]]:
+        """Map type_id -> doctrine target, MAX(qty per fit * fit target).
+
+        Items in no doctrine fit on the active market are absent. Returns None
+        when the lookup failed or no doctrine repository is wired in, so a
+        failed lookup does not look like "no item has a target".
+        """
+        if self._doctrine_repo is None:
+            return None
+        df = self._doctrine_repo.get_target_quantities_or_none()
+        if df is None:
+            return None
+        df = df.dropna(subset=["type_id", "target_qty"])
+        return dict(zip(df["type_id"].astype(int), df["target_qty"].astype(int)))
+
     def price_input(self, text: str) -> PricerResult:
         """
         Main entry point: parse input and return priced results.
@@ -316,33 +387,10 @@ class PricerService:
         Returns:
             PricerResult with priced items and metadata
         """
-        if not text or not text.strip():
-            return PricerResult(
-                parse_errors=["Empty input"],
-                input_type=InputFormat.UNKNOWN
-            )
-
-        # Step 1: Parse input
-        raw_items, input_format, ship_name, fit_name, parse_errors = parse_input(text)
-
-        if not raw_items:
-            return PricerResult(
-                parse_errors=parse_errors or ["No items found in input"],
-                input_type=input_format,
-                ship_name=ship_name,
-                fit_name=fit_name,
-            )
-
-        # Step 2: Resolve items in SDE
-        parsed_items = self._resolve_items(raw_items)
-
-        # Separate resolved and unresolved
-        resolved = [item for item in parsed_items if item.is_resolved]
-        unresolved = [item for item in parsed_items if not item.is_resolved]
-
-        # Add unresolved items to errors
-        for item in unresolved:
-            parse_errors.append(f"Item not found: {item.type_name}")
+        # Steps 1-2: Parse input and resolve items in SDE
+        parsed = self.parse_items(text)
+        resolved, parse_errors = parsed.items, parsed.errors
+        input_format, ship_name, fit_name = parsed.input_format, parsed.ship_name, parsed.fit_name
 
         if not resolved:
             return PricerResult(
@@ -355,8 +403,14 @@ class PricerService:
         # Step 3: Get type IDs for price lookup
         type_ids = [item.type_id for item in resolved if item.type_id]
 
-        # Step 4: Fetch prices
-        jita_prices = self._price_service.get_jita_prices(type_ids).prices
+        # Step 4: Fetch prices. Items with no market group can never have a
+        # Jita price, so they skip the lookup (and its Fuzzwork fallback).
+        market_type_ids = self.get_market_type_ids(type_ids)
+        jita_type_ids = (
+            type_ids if market_type_ids is None
+            else [tid for tid in type_ids if tid in market_type_ids]
+        )
+        jita_prices = self._price_service.get_jita_prices(jita_type_ids)
         local_prices = self._market_repo.get_local_prices(type_ids)
 
         # Step 5: Fetch market stats (avg volume, days remaining)
@@ -364,6 +418,7 @@ class PricerService:
 
         # Step 6: Fetch doctrine information
         doctrine_info = self.get_doctrine_info(type_ids)
+        target_quantities = self.get_target_quantities()
 
         # Step 7: Combine into PricedItems
         priced_items = []
@@ -401,6 +456,7 @@ class PricerService:
                 is_doctrine=doctrine['is_doctrine'],
                 doctrine_ships=tuple(doctrine['ships']),
                 has_local_data=has_local_data,
+                target_qty=(target_quantities or {}).get(type_id),
             ))
 
         self._logger.info(
@@ -408,6 +464,8 @@ class PricerService:
             f"({input_format.value} format, {len(parse_errors)} errors, "
             f"{len(failed_jita_type_ids)} Jita lookups failed)"
         )
+        self._logger.debug(f"Unresolved or unparsed input lines: {parse_errors}")
+        self._logger.debug(f"Resolved type_ids with no Jita price: {failed_jita_type_ids}")
 
         return PricerResult(
             items=priced_items,
@@ -416,6 +474,37 @@ class PricerService:
             ship_name=ship_name,
             fit_name=fit_name,
             failed_jita_type_ids=tuple(failed_jita_type_ids),
+            targets_unavailable=target_quantities is None,
+        )
+
+    def parse_items(self, text: str) -> ParsedInput:
+        """Parse an EFT fitting or multibuy list and resolve its items in the SDE.
+
+        No price lookup. Lines that cannot be parsed or resolved are reported
+        in ``errors`` and left out of ``items``.
+        """
+        if not text or not text.strip():
+            return ParsedInput(errors=["Empty input"])
+
+        raw_items, input_format, ship_name, fit_name, errors = parse_input(text)
+        if not raw_items:
+            return ParsedInput(
+                errors=errors or ["No items found in input"],
+                input_format=input_format,
+                ship_name=ship_name,
+                fit_name=fit_name,
+            )
+
+        parsed_items = self._resolve_items(raw_items)
+        for item in parsed_items:
+            if not item.is_resolved:
+                errors.append(f"Item not found: {item.type_name}")
+        return ParsedInput(
+            items=[item for item in parsed_items if item.is_resolved],
+            errors=errors,
+            input_format=input_format,
+            ship_name=ship_name,
+            fit_name=fit_name,
         )
 
     def _resolve_items(self, raw_items: list[RawParsedItem]) -> list[ParsedItem]:
@@ -512,6 +601,7 @@ def compute_fit_availability(
             "used_equivalents": used_equivalents,
             "isk_per_unit": priced.local_sell,
             "stock_unknown": stock_unknown,
+            "target_qty": priced.target_qty,
         })
 
     if not raw_analyses:
@@ -533,6 +623,7 @@ def compute_fit_availability(
             is_bottleneck=(a["fits_possible"] == fits_available),
             isk_per_unit=a["isk_per_unit"],
             stock_unknown=a["stock_unknown"],
+            target_qty=a["target_qty"],
         )
         for a in raw_analyses
     ]
@@ -592,3 +683,7 @@ def get_pricer_service() -> PricerService:
     except ImportError:
         logger.debug("state module unavailable, creating new PricerService instance")
         return _create_pricer_service()
+
+def get_sde_lookup_service(db: DatabaseConfig, logger_instance: str | None):
+    sde = SDELookupService(db,logger_instance=logger_instance)
+    return sde
