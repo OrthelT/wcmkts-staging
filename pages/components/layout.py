@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import streamlit as st
 
-from config import DatabaseConfig
 from logging_config import setup_logging
+from repositories.sde_repo import get_sde_repository
 from settings_service import SettingsService
 
 logger = setup_logging(__name__)
@@ -46,7 +46,7 @@ class _SdeVersionUnavailable(Exception):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _load_sde_version() -> dict:
-    version = DatabaseConfig("sde").get_sde_version()
+    version = get_sde_repository().get_sde_version()
     if version is None:
         raise _SdeVersionUnavailable
     return version

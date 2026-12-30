@@ -25,6 +25,7 @@ import streamlit as st
 from sqlalchemy import text
 
 from config import DatabaseConfig
+from init_db import verify_db_content
 from domain.build_plan import MANUFACTURING, REACTION, Decryptor, Recipe
 from logging_config import setup_logging
 from repositories.base import BaseRepository
@@ -281,6 +282,24 @@ def _get_buildable_flags_impl(repo: BaseRepository) -> dict[int, bool]:
     return dict(
         zip(df["typeID"].astype(int).tolist(), df["is_buildable"].astype(bool).tolist())
     )
+
+
+def _get_sde_version_impl(repo: BaseRepository) -> Optional[dict]:
+    """Return ``{"build", "releaseDate"}`` from the SDE ``_sde`` table via repo.read_df().
+
+    Returns None when the local replica is not initialized or the table is
+    empty. The content check runs first because opening the sync-dialect
+    engine against a missing file would create an empty ``.db`` as a side
+    effect. A failed read raises.
+    """
+    if not verify_db_content(repo.db.path):
+        logger.warning(f"SDE replica not ready at {repo.db.path}; skipping version lookup")
+        return None
+    df = repo.read_df(text("SELECT buildNumber, releaseDate FROM _sde LIMIT 1"))
+    if df.empty:
+        return None
+    row = df.iloc[0]
+    return {"build": int(row["buildNumber"]), "releaseDate": row["releaseDate"]}
 
 
 def _get_decryptors_impl(repo: BaseRepository) -> list[Decryptor]:
@@ -641,6 +660,13 @@ class SDERepository(BaseRepository):
         read fails, e.g. against an SDE replica that predates the column.
         """
         return _get_buildable_flags_cached(self._cache_key)
+
+    def get_sde_version(self) -> Optional[dict]:
+        """Get ``{"build", "releaseDate"}`` of the local SDE, or None when not ready.
+
+        Not cached here: the footer caches it with a TTL. Raises when the read fails.
+        """
+        return _get_sde_version_impl(self)
 
     def get_decryptors(self) -> list[Decryptor]:
         """Get the decryptors with their invention modifiers, by name (cached).
