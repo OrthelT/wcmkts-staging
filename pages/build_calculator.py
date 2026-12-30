@@ -811,14 +811,16 @@ def _render_results(ctx: _Context, stored: dict, local_tax: float, jita_tax: flo
             key="bc_download",
         )
 
-def render_item_header(item: BuildItem, runs: str, me: str, te: str, language_code: str):
+# TODO replace dummy data with actual values
+def render_build_job_header(item: BuildItem, runs: str, me: str, te: str, language_code: str):
     # determine header image (render for ships, icon for everything else)
     if item.category_id == 6:
         image_type = "render?size=256"
     else:
         image_type="icon"
     item_image_url = f"https://images.evetech.net/types/{item.type_id}/{image_type}"
-
+    
+    # this is dummy data that should be replaced with live data
     header_grid = st.grid(6, gap="xxsmall")
     buildqty=4
     price_4h = 163400000
@@ -847,7 +849,6 @@ def render_item_header(item: BuildItem, runs: str, me: str, te: str, language_co
                 st.image(item_image_url)
             with item_col:
                 st.header(item.display_name,divider="green")
-                
                 st.markdown(
                     f'''
                         **Runs:** :orange[{runs}] |  **ME:** :blue[{me}]  **TE:** :blue[{te}]
@@ -882,6 +883,7 @@ def render_item_header(item: BuildItem, runs: str, me: str, te: str, language_co
                 other: :orange[{millify(othcosts, precision=1)}]
                 ''')
         st.metric(label="Build Costs", value=millify(131315000, precision=1), border=True)
+
 # =============================================================================
 # Main Page
 # =============================================================================
@@ -943,7 +945,7 @@ def main():
         include_closed=include_closed, in_systems=in_systems
     )
 
-    render_item_header(item, runs, me, te, language_code)
+    render_build_job_header(item, runs, me, te, language_code)
 
     if location.jumps is not None:
         st.sidebar.caption(
