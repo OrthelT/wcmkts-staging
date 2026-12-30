@@ -41,9 +41,10 @@ coverage.xml
 dialect.py
 
 # Streamlit secrets
-.streamlit/
-# Streamlit secrets
-.streamlit/secrets.toml
+.streamlit/*
+# but still track config file 
+!.streamlit/config.toml
+
 *.log
 experimental.py
 dd.py
